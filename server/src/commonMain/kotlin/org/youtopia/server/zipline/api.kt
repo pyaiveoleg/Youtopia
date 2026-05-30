@@ -11,6 +11,8 @@ expect fun initialiseServerBundles(modsDirectory: String)
 
 expect fun generateGame(size: Pair<Int, Int>): Game
 
+expect fun syncGame(game: Game)
+
 expect fun requestAvailableTileActions(tilePosition: Position): List<TileAction>
 
 expect fun performTileAction(tilePosition: Position, action: TileAction): List<GameEffect>

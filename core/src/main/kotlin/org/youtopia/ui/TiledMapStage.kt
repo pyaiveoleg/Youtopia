@@ -22,14 +22,15 @@ import org.youtopia.map.TILE_HEIGHT_INT
 import org.youtopia.map.TILE_WIDTH_INT
 import org.youtopia.map.TiledMapActor
 import org.youtopia.map.TiledMapClickListener
+import org.youtopia.data.City
 import org.youtopia.data.Game
 import org.youtopia.data.Position
 import org.youtopia.utils.Ref
 import org.youtopia.utils.mapUiAtlas
 
 internal class TiledMapStage(
-    cityLabels: MutableMap<Position, CityLabel>,
-    game: Game,
+    private val cityLabels: MutableMap<Position, CityLabel>,
+    private val game: Game,
     viewport: Viewport,
     batch: Batch,
     tiledMap: SelectableTiledMap,
@@ -38,7 +39,9 @@ internal class TiledMapStage(
 
     init {
         createActorsForLayer(tiledMap, shouldHandleInput, game)
-        createCityLabels(game, cityLabels)
+        game.players.forEach { player ->
+            player.cities.forEach { (pos, city) -> addCityLabel(pos, city) }
+        }
     }
 
     private fun createActorsForLayer(tiledMap: SelectableTiledMap, shouldHandleInput: Ref<Boolean>, game: Game) {
@@ -61,60 +64,56 @@ internal class TiledMapStage(
         }
     }
 
-    private fun createCityLabels(game: Game, cityLabels: MutableMap<Position, CityLabel>) {
+    fun addCityLabel(pos: Position, city: City) {
         var cityTable: Table
         var incomeLabel: Label
         var populationGroup: HorizontalGroup
         var labelGroup: HorizontalGroup
 
-        game.players.forEach {
-            it.cities.forEach { (pos, city) ->
-                addActor(scene2d.table {
-                    x = (pos % game.size.first * HALF_TILE_WIDTH) + (pos / game.size.first * HALF_TILE_WIDTH) + HALF_TILE_WIDTH * 1.47f
-                    y = (pos / game.size.first * HALF_TILE_HEIGHT) - (pos % game.size.first * HALF_TILE_HEIGHT) + HALF_TILE_HEIGHT * 1.7f
-                    cityTable = table {
-                        table {
-                            padLeft(20f)
-                            padRight(20f)
-                            background(TextureRegionDrawable(mapUiAtlas.findRegion("blue_background")))
-                            labelGroup = horizontalGroup {
-                                space(10f)
-                                if (city.isCapital) image(mapUiAtlas.findRegion("capital"))
-                                label(style = "city_name", text = city.name).setFontScale(3f)
-                                image(mapUiAtlas.findRegion("star_small"))
-                                incomeLabel = label(style = "city_name", text = city.income.toString()) {
-                                    setFontScale(3f)
-                                }
-                            }.apply { isTransform = false }
+        addActor(scene2d.table {
+            x = (pos % game.size.first * HALF_TILE_WIDTH) + (pos / game.size.first * HALF_TILE_WIDTH) + HALF_TILE_WIDTH * 1.47f
+            y = (pos / game.size.first * HALF_TILE_HEIGHT) - (pos % game.size.first * HALF_TILE_HEIGHT) + HALF_TILE_HEIGHT * 1.7f
+            cityTable = table {
+                table {
+                    padLeft(20f)
+                    padRight(20f)
+                    background(TextureRegionDrawable(mapUiAtlas.findRegion("blue_background")))
+                    labelGroup = horizontalGroup {
+                        space(10f)
+                        if (city.isCapital) image(mapUiAtlas.findRegion("capital"))
+                        label(style = "city_name", text = city.name).setFontScale(3f)
+                        image(mapUiAtlas.findRegion("star_small"))
+                        incomeLabel = label(style = "city_name", text = city.income.toString()) {
+                            setFontScale(3f)
+                        }
+                    }.apply { isTransform = false }
+                }.isTransform = false
+                row()
+                container {
+                    minHeight(5f)
+                }.isTransform = false
+                row()
+                table {
+                    populationGroup = horizontalGroup {
+                        space(5f)
+                        container {
+                            background = TextureRegionDrawable(mapUiAtlas.findRegion("empty_population"))
                         }.isTransform = false
-                        row()
-                        container{
-                            minHeight(5f)
-                        }.isTransform = false
-                        row()
-                        table {
-                            populationGroup = horizontalGroup {
-                                space(5f)
-                                container {
-                                    background = TextureRegionDrawable(mapUiAtlas.findRegion("empty_population"))
-                                }.isTransform = false
-                                container {
-                                    background = TextureRegionDrawable(mapUiAtlas.findRegion("empty_population"))
-                                }.isTransform = false
-                            }.apply { isTransform = false }
+                        container {
+                            background = TextureRegionDrawable(mapUiAtlas.findRegion("empty_population"))
                         }.isTransform = false
                     }.apply { isTransform = false }
-                }.apply { isTransform = false })
+                }.isTransform = false
+            }.apply { isTransform = false }
+        }.apply { isTransform = false })
 
-                cityLabels[pos] = CityLabel(
-                    cityTable,
-                    incomeLabel,
-                    labelGroup,
-                    populationGroup,
-                    MutableStateFlow(city.population),
-                    MutableStateFlow(city.targetPopulation),
-                )
-            }
-        }
+        cityLabels[pos] = CityLabel(
+            cityTable,
+            incomeLabel,
+            labelGroup,
+            populationGroup,
+            MutableStateFlow(city.population),
+            MutableStateFlow(city.targetPopulation),
+        )
     }
 }

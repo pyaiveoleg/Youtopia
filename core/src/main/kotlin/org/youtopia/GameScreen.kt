@@ -31,9 +31,17 @@ import org.youtopia.map.HALF_TILE_HEIGHT
 import org.youtopia.map.HALF_TILE_WIDTH
 import org.youtopia.map.IsometricMapRenderer
 import org.youtopia.map.SelectableTiledMap
+import org.youtopia.data.Game
 import org.youtopia.data.GameEffect
 import org.youtopia.data.Position
+import org.youtopia.data.Tribe
+import org.youtopia.map.TileSelectionHook
+import org.youtopia.passandplay.PassAndPlayCoordinator
+import org.youtopia.passandplay.PassAndPlaySave
+import org.youtopia.passandplay.SaveManager
+import org.youtopia.passandplay.splitGameForPassAndPlay
 import org.youtopia.server.zipline.generateGame
+import org.youtopia.server.zipline.syncGame
 import org.youtopia.ui.CityLabel
 import org.youtopia.ui.TiledMapStage
 import org.youtopia.ui.UiStage
@@ -42,14 +50,56 @@ import org.youtopia.ui.defaultSkin
 import org.youtopia.utils.Ref
 import kotlin.math.abs
 
-internal class GameScreen : KtxScreen {
+internal class GameScreen(
+    private val main: Main,
+    private val isPassAndPlay: Boolean = false,
+    private val mapSide: Int = DEFAULT_MAP_SIDE,
+    private val p1Tribe: Tribe = Tribe.IMPERIUS,
+    private val p2Tribe: Tribe = Tribe.IMPERIUS,
+    private val savedGame: PassAndPlaySave? = null,
+) : KtxScreen {
 
-    private val game = generateGame(50 to 50)
+    private val game: Game = run {
+        if (savedGame != null) {
+            // Resuming: push the saved state straight to the server, skip generation/split.
+            syncGame(savedGame.game)
+            savedGame.game
+        } else {
+            val initial = generateGame(mapSide to mapSide)
+            if (isPassAndPlay) {
+                val split = splitGameForPassAndPlay(initial, p1Tribe, p2Tribe)
+                if (split !== initial) syncGame(split)
+                split
+            } else initial
+        }
+    }
+
+    private val playerColors: List<Color> = game.players.map { it.color.toGdxColor() }
 
     private val gameEffectQueue = MutableSharedFlow<GameEffect>(
         extraBufferCapacity = Int.MAX_VALUE,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
+
+    private val passAndPlayCoordinator: PassAndPlayCoordinator? = if (isPassAndPlay) {
+        PassAndPlayCoordinator(
+            initialGame = game,
+            gameEffectQueue = gameEffectQueue,
+            playerColors = playerColors,
+            saveId = savedGame?.id ?: SaveManager.newId(),
+            initialTechs = savedGame?.playerTechs?.map { it.toSet() }
+                ?: List(game.players.size) { emptySet() },
+            createdAt = savedGame?.createdAt ?: System.currentTimeMillis(),
+        )
+    } else null
+
+    private val tileSelectionHook: TileSelectionHook =
+        passAndPlayCoordinator ?: object : TileSelectionHook {}
+
+    private var currentPlayerIdx: Int = game.currentPlayerIndex
+    private val playerStars: IntArray = game.players.map { it.stars }.toIntArray()
+    private val playerIncome: IntArray = game.players.map { it.income }.toIntArray()
+    private val playerScore: IntArray = game.players.map { it.score }.toIntArray()
 
     private val batch by lazy { SpriteBatch() }
 
@@ -64,9 +114,9 @@ internal class GameScreen : KtxScreen {
 
     private val uiViewport by lazy { ScreenViewport() }
 
-    private val score by lazy { MutableStateFlow(game.players[0].score) }
-    private val stars by lazy { MutableStateFlow(game.players[0].stars) }
-    private val income by lazy { MutableStateFlow(game.players[0].income) }
+    private val score by lazy { MutableStateFlow(playerScore[currentPlayerIdx]) }
+    private val stars by lazy { MutableStateFlow(playerStars[currentPlayerIdx]) }
+    private val income by lazy { MutableStateFlow(playerIncome[currentPlayerIdx]) }
     private val turn by lazy { MutableStateFlow(game.turn) }
 
     private val tileMap: SelectableTiledMap by lazy { SelectableTiledMap(
@@ -75,6 +125,8 @@ internal class GameScreen : KtxScreen {
         gameEffectQueue,
         bottomButtons,
         shouldHandleInput,
+        playerColors,
+        tileSelectionHook,
     ) }
 
     private val renderer: TiledMapRenderer by lazy { IsometricMapRenderer(tileMap, batch) }
@@ -85,7 +137,22 @@ internal class GameScreen : KtxScreen {
 
     private val mapStage: Stage by lazy { TiledMapStage(cityLabels, game, viewport, batch, tileMap, shouldHandleInput) }
 
-    private val uiStage: UiStage by lazy { UiStage(uiViewport, batch, gameEffectQueue, shouldHandleInput, tileMap, bottomButtons) }
+    private val uiStage: UiStage by lazy {
+        UiStage(
+            uiViewport, batch, gameEffectQueue, shouldHandleInput, tileMap, bottomButtons,
+            onMenuClick = { main.openMainMenu() },
+            showTechButton = isPassAndPlay,
+            onTechClick = {
+                passAndPlayCoordinator?.let {
+                    // Stars are tracked in GameScreen's per-player array (driven by server
+                    // UpdateStars effects). Coordinator's view drifts from that as it doesn't
+                    // listen to effects — push the current value before research happens.
+                    it.syncCurrentPlayerStars(stars.value)
+                    main.openTechTree(it)
+                }
+            },
+        )
+    }
 
     private val shapeRenderer: ShapeRenderer by lazy { ShapeRenderer() }
 
@@ -103,26 +170,28 @@ internal class GameScreen : KtxScreen {
 
     private val shouldHandleInput = Ref(true)
 
+    private var initialized = false
+
     override fun show() {
         KtxAsync.initiate()
-
-        listenForGameEffects()
-
         Scene2DSkin.defaultSkin = defaultSkin
-
         Gdx.input.inputProcessor = inputProcessor
 
-        val capital = game.players.first().cities.entries.first { it.value.isCapital }.key
-        camera.position.set(
-            (capital % game.size.first + capital / game.size.first) * HALF_TILE_WIDTH + 375,
-            (-capital % game.size.first + capital / game.size.first) * HALF_TILE_HEIGHT + 500,
-            0f,
-        )
-        camera.zoom = 3f
+        if (initialized) return
 
+        listenForGameEffects()
+        passAndPlayCoordinator?.attach(tileMap, mapStage as TiledMapStage)
+        passAndPlayCoordinator?.autosave()
+        passAndPlayCoordinator?.let { coord ->
+            coord.onGameOver = { msg -> uiStage.showGameOverOverlay(msg) { main.openMainMenu() } }
+            coord.onShowInfo = { troop, _ -> uiStage.showUnitInfoOverlay(troop) {} }
+        }
+        focusCameraOnCurrentCapital()
+        camera.zoom = 3f
         uiStage.scoreLabel.setText(score.value)
         uiStage.starsLabel.setText("${stars.value} (+${income.value})")
         uiStage.turnLabel.setText(game.turn)
+        initialized = true
     }
 
     override fun render(delta: Float) {
@@ -168,9 +237,49 @@ internal class GameScreen : KtxScreen {
     private fun listenForGameEffects() = KtxAsync.launch {
         gameEffectQueue.collect { gameEffect ->
             shouldHandleInput.value = false
+            if (gameEffect is GameEffect.PassTurn && game.players.size > 1) {
+                swapToNextPlayer()
+            }
+            // Mirror server effects into the coordinator BEFORE rendering so a follow-up sync (e.g.
+            // from autosave / commit) doesn't push a stale view back to the server.
+            passAndPlayCoordinator?.mirrorServerEffect(gameEffect)
             renderGameEffect(gameEffect, game.size, gameEffectQueue, tileMap, uiStage, score, stars, income, turn, cityLabels)
+            if (gameEffect is GameEffect.UpdateStars) {
+                passAndPlayCoordinator?.syncCurrentPlayerStars(stars.value)
+            }
             shouldHandleInput.value = true
         }
+    }
+
+    private fun swapToNextPlayer() {
+        playerStars[currentPlayerIdx] = stars.value
+        playerIncome[currentPlayerIdx] = income.value
+        playerScore[currentPlayerIdx] = score.value
+
+        currentPlayerIdx = (currentPlayerIdx + 1) % game.players.size
+
+        stars.value = playerStars[currentPlayerIdx]
+        income.value = playerIncome[currentPlayerIdx]
+        score.value = playerScore[currentPlayerIdx]
+
+        uiStage.starsLabel.setText("${stars.value} (+${income.value})")
+        uiStage.scoreLabel.setText(score.value)
+
+        passAndPlayCoordinator?.onPassTurn()
+
+        focusCameraOnCurrentCapital()
+    }
+
+    private fun focusCameraOnCurrentCapital() {
+        val player = game.players[currentPlayerIdx]
+        val target = player.cities.entries.firstOrNull { it.value.isCapital }?.key
+            ?: player.cities.keys.firstOrNull()
+            ?: return
+        camera.position.set(
+            (target % game.size.first + target / game.size.first) * HALF_TILE_WIDTH + 375,
+            (-target % game.size.first + target / game.size.first) * HALF_TILE_HEIGHT + 500,
+            0f,
+        )
     }
 
     private fun drawGradientBorders() {
@@ -200,4 +309,15 @@ internal class GameScreen : KtxScreen {
         shapeRenderer.end()
         Gdx.gl.glDisable(GL20.GL_BLEND)
     }
+
+    private companion object {
+        const val DEFAULT_MAP_SIDE: Int = 50
+    }
 }
+
+private fun Int.toGdxColor(): Color = Color(
+    ((this shr 16) and 0xFF) / 255f,
+    ((this shr 8) and 0xFF) / 255f,
+    (this and 0xFF) / 255f,
+    1f,
+)

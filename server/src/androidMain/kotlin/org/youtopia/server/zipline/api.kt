@@ -37,6 +37,15 @@ actual fun generateGame(size: Pair<Int, Int>): Game =
         game
     }
 
+actual fun syncGame(game: Game): Unit =
+    runBlocking {
+        serverBundles.forEach { bundle ->
+            withContext(bundle.dispatcher) {
+                bundle.commands.syncGame(game)
+            }
+        }
+    }
+
 actual fun requestAvailableTileActions(tilePosition: Position): List<TileAction> =
     runBlocking {
         var tileActions = emptyList<TileAction>()

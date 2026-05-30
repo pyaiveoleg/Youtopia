@@ -1,5 +1,6 @@
 package org.youtopia.effects
 
+import com.badlogic.gdx.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.youtopia.map.BorderDirection
@@ -34,19 +35,20 @@ fun updateTerritory(
 
     for (pos in SelectableTiledMap.round(action.city, 3, gameSize)) {
         val gameCell = tileMap.getTilesLayerCell(pos)
-        if (gameCell.owner == null) continue
+        val owner = gameCell.owner ?: continue
+        val borderColor = tileMap.playerColors.getOrNull(owner) ?: Color.BLUE
 
-        if (pos % gameSize.first == 0 || (tileMap.getTilesLayerCell(pos - 1)).owner != gameCell.owner) {
-            gameCell.addBorderMapObject(pos, BorderDirection.TOP_LEFT)
+        if (pos % gameSize.first == 0 || (tileMap.getTilesLayerCell(pos - 1)).owner != owner) {
+            gameCell.addBorderMapObject(pos, BorderDirection.TOP_LEFT, borderColor)
         }
-        if (pos % gameSize.first == gameSize.first - 1 || (tileMap.getTilesLayerCell(pos + 1)).owner != gameCell.owner) {
-            gameCell.addBorderMapObject(pos, BorderDirection.BOTTOM_RIGHT)
+        if (pos % gameSize.first == gameSize.first - 1 || (tileMap.getTilesLayerCell(pos + 1)).owner != owner) {
+            gameCell.addBorderMapObject(pos, BorderDirection.BOTTOM_RIGHT, borderColor)
         }
-        if (pos / gameSize.first == 0 || (tileMap.getTilesLayerCell(pos - gameSize.first)).owner != gameCell.owner) {
-            gameCell.addBorderMapObject(pos, BorderDirection.BOTTOM_LEFT)
+        if (pos / gameSize.first == 0 || (tileMap.getTilesLayerCell(pos - gameSize.first)).owner != owner) {
+            gameCell.addBorderMapObject(pos, BorderDirection.BOTTOM_LEFT, borderColor)
         }
-        if (pos / gameSize.first == gameSize.second - 1 || (tileMap.getTilesLayerCell(pos + gameSize.first)).owner != gameCell.owner) {
-            gameCell.addBorderMapObject(pos, BorderDirection.TOP_RIGHT)
+        if (pos / gameSize.first == gameSize.second - 1 || (tileMap.getTilesLayerCell(pos + gameSize.first)).owner != owner) {
+            gameCell.addBorderMapObject(pos, BorderDirection.TOP_RIGHT, borderColor)
         }
     }
 }

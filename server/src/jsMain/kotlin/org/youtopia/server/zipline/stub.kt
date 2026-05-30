@@ -11,6 +11,8 @@ actual fun initialiseServerBundles(modsDirectory: String): Unit = throw NotImple
 
 actual fun generateGame(size: Pair<Int, Int>): Game = throw NotImplementedError()
 
+actual fun syncGame(game: Game): Unit = throw NotImplementedError()
+
 actual fun requestAvailableTileActions(tilePosition: Position): List<TileAction> = throw NotImplementedError()
 
 actual fun performTileAction(tilePosition: Position, action: TileAction): List<GameEffect> = throw NotImplementedError()

@@ -1,3 +1,7 @@
+plugins {
+    kotlin("plugin.serialization") version "2.0.10"
+}
+
 dependencies {
     val gdxVersion: String by project
     val ktxVersion: String by project
@@ -25,6 +29,8 @@ dependencies {
     api("io.github.libktx:ktx-style:$ktxVersion")
     api("org.jetbrains.kotlin:kotlin-stdlib:$kotlinVersion")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:$kotlinxCoroutinesVersion")
+    val kotlinxSerializationVersion: String by project
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:$kotlinxSerializationVersion")
     implementation("app.cash.zipline:zipline:1.16.0")
     implementation("app.cash.zipline:zipline-profiler:1.16.0")
     api(project(":server"))

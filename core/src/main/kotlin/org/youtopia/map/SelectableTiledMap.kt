@@ -6,6 +6,7 @@ import com.badlogic.gdx.maps.tiled.TiledMap
 import com.badlogic.gdx.maps.tiled.TiledMapTileLayer
 import com.badlogic.gdx.maps.tiled.objects.TiledMapTileMapObject
 import com.badlogic.gdx.maps.tiled.tiles.StaticTiledMapTile
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
 import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.badlogic.gdx.utils.Align
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,15 +22,54 @@ import org.youtopia.data.GameEffect
 import org.youtopia.data.Position
 import org.youtopia.data.Terrain
 import org.youtopia.data.Tile
+import org.youtopia.data.TileAction
 import org.youtopia.data.TileActionAvailability
 import org.youtopia.server.zipline.performTileAction
 import org.youtopia.server.zipline.requestAvailableTileActions
 import org.youtopia.ui.ButtonImage
+import org.youtopia.ui.priceOf
 import org.youtopia.utils.Ref
 import org.youtopia.utils.getResourceAtlasName
 import org.youtopia.utils.getTerrainAtlasName
 import org.youtopia.utils.image
 import org.youtopia.utils.tilesAtlas
+
+/**
+ * Hook for plugging in extra interaction logic (currently used by pass-and-play to add Recruit /
+ * Move / Capture buttons to the bottom sheet, to intercept tile clicks when a unit is in movement
+ * mode, and to downgrade action availability for tech-gated actions).
+ */
+interface TileSelectionHook {
+    /** Extra buttons to append to the bottom sheet of `pos`. */
+    fun extraActionsAt(pos: Position): List<TileExtraAction> = emptyList()
+
+    /**
+     * Called before the default tile-selection logic runs. Return `true` to swallow the click
+     * entirely (e.g. consumed by movement mode). The default returns `false`, letting normal
+     * selection proceed.
+     */
+    fun interceptTileClick(pos: Position): Boolean = false
+
+    /**
+     * Lets the hook downgrade an action's availability (e.g. mark it [TileActionAvailability.NOT_RESEARCHED]
+     * when its tech requirement isn't unlocked yet). The default is identity.
+     */
+    fun transformAvailability(action: TileAction): TileActionAvailability = action.availability
+
+    /** Fired after the default selection logic has finished (selection cell drawn, bottom sheet built). */
+    fun onTileSelected(pos: Position) {}
+
+    /** Fired when the current selection is cleared (tile deselected or replaced). */
+    fun onTileDeselected() {}
+}
+
+enum class ExtraActionState { AVAILABLE, EXPENSIVE, NOT_RESEARCHED }
+
+data class TileExtraAction(
+    val label: String,
+    val state: ExtraActionState = ExtraActionState.AVAILABLE,
+    val onClick: () -> Unit,
+)
 
 class SelectableTiledMap(
     gameTiles: List<Tile>,
@@ -37,6 +77,8 @@ class SelectableTiledMap(
     private val gameEffectQueue: MutableSharedFlow<GameEffect>,
     private val bottomButtons: Table,
     private val shouldHandleInput: Ref<Boolean>,
+    val playerColors: List<Color> = listOf(Color.BLUE),
+    private val hook: TileSelectionHook = object : TileSelectionHook {},
 ) : TiledMap() {
 
     private var selectedTile: Pair<Int, Int>? = null
@@ -105,26 +147,27 @@ class SelectableTiledMap(
             }
 
             tile.owner?.let { owner ->
+                val borderColor = playerColors.getOrNull(owner) ?: Color.BLUE
                 if (x == 0 || gameTiles[position - 1].owner != owner) {
-                    cell.addBorderMapObject(position, BorderDirection.TOP_LEFT)
+                    cell.addBorderMapObject(position, BorderDirection.TOP_LEFT, borderColor)
                 }
                 if ((position + 1) % gameSize.first == 0 || gameTiles[position + 1].owner != owner) {
-                    cell.addBorderMapObject(position, BorderDirection.BOTTOM_RIGHT)
+                    cell.addBorderMapObject(position, BorderDirection.BOTTOM_RIGHT, borderColor)
                 }
                 if (y == 0 || gameTiles[position - gameSize.first].owner != owner) {
-                    cell.addBorderMapObject(position, BorderDirection.BOTTOM_LEFT)
+                    cell.addBorderMapObject(position, BorderDirection.BOTTOM_LEFT, borderColor)
                 }
                 if (y == gameSize.second - 1 || gameTiles[position + gameSize.first].owner != owner) {
-                    cell.addBorderMapObject(position, BorderDirection.TOP_RIGHT)
+                    cell.addBorderMapObject(position, BorderDirection.TOP_RIGHT, borderColor)
                 }
             }
         }
 
-        cityPositions.forEach {
-            for (neighbour in neighbours(it, gameSize) + it) {
+        cityPositions.forEach { cityPos ->
+            for (neighbour in neighbours(cityPos, gameSize) + cityPos) {
                 getTilesLayerCell(neighbour).apply {
-                    city = it
-                    owner = 0
+                    city = cityPos
+                    owner = gameTiles[neighbour].owner ?: 0
                 }
             }
         }
@@ -136,13 +179,16 @@ class SelectableTiledMap(
         layers.add(selectionLayer)
     }
 
-    @Suppress("CyclomaticComplexMethod")
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
     fun select(x: Int, y: Int) {
+        val clickedPos = x + y * gameSize.first
+        if (hook.interceptTileClick(clickedPos)) return
         selectedTile?.let {
             selectionLayer.setCell(it.first, it.second, null)
             if (selectedTile == x to y) {
                 selectedTile = null
                 bottomButtons.clearChildren()
+                hook.onTileDeselected()
                 return
             }
         }
@@ -191,9 +237,17 @@ class SelectableTiledMap(
         }
         selectionLayer.setCell(x, y, cell)
         bottomButtons.clearChildren()
-        bottomButtons.add(bottomSheet(pos))
+        // Wrap the action row in a scroll pane so it can't push the screen edge if the player
+        // selects a tile with many actions (e.g. a city with many recruitable units).
+        val pane = ScrollPane(bottomSheet(pos)).apply {
+            setScrollingDisabled(false, true)
+            fadeScrollBars = false
+            setOverscroll(false, false)
+        }
+        bottomButtons.add(pane).maxWidth(com.badlogic.gdx.Gdx.graphics.width.toFloat() - 40f)
 
         selectedTile = x to y
+        hook.onTileSelected(pos)
     }
 
     fun deselect() {
@@ -202,19 +256,32 @@ class SelectableTiledMap(
         }
         selectedTile = null
         bottomButtons.clearChildren()
+        hook.onTileDeselected()
+    }
+
+    /** Clear the selection-layer cell at a single position. Used by movement-mode highlights. */
+    fun clearSelectionCellAt(pos: Position) {
+        selectionLayer.setCell(pos % gameSize.first, pos / gameSize.first, null)
     }
 
     fun getTilesLayerCell(pos: Position) = tilesLayer.getCell(pos % gameSize.first, pos / gameSize.first) as GameCell
 
+    @Suppress("LongMethod")
     private fun bottomSheet(
         pos: Position,
     ) = scene2d.horizontalGroup {
         requestAvailableTileActions(pos).forEach { action ->
+            val finalAvail = hook.transformAvailability(action)
+            val price = priceOf(action)
+            val labelText = buildString {
+                append(if (finalAvail == TileActionAvailability.NOT_RESEARCHED) "${action.name} (locked)" else action.name)
+                if (price != null && price > 0) append(" ($price*)")
+            }
             table {
                 horizontalGroup {
                     padLeft(10f)
                     padRight(10f)
-                    when (action.availability) {
+                    when (finalAvail) {
                         TileActionAvailability.AVAILABLE -> imageButton("button_available") {
                             onClick {
                                 if (!shouldHandleInput.value) return@onClick
@@ -235,21 +302,68 @@ class SelectableTiledMap(
                                 }
                             }
                         }.apply { add(ButtonImage(action.image())) }
-                        TileActionAvailability.NOT_ENOUGH_RESOURCES -> imageButton("button_expensive")
-                            .apply { add(ButtonImage(action.image())) }
-                        TileActionAvailability.NOT_RESEARCHED -> TODO()
+                        TileActionAvailability.NOT_ENOUGH_RESOURCES,
+                        TileActionAvailability.NOT_RESEARCHED ->
+                            imageButton("button_expensive").apply { add(ButtonImage(action.image())) }
                     }
                 }
                 row()
                 container {
-                    prefWidth(90f)
-                    prefHeight(50f)
+                    prefWidth(200f)
+                    prefHeight(80f)
                     center()
-                    label(action.name) {
+                    label(labelText) {
                         wrap = true
                         setAlignment(Align.top, Align.center)
                     }
                 }
+            }
+        }
+        hook.extraActionsAt(pos).forEach { extra ->
+            table {
+                padLeft(10f)
+                padRight(10f)
+                when (extra.state) {
+                    ExtraActionState.AVAILABLE -> imageButton("button_available") {
+                        onClick {
+                            if (!shouldHandleInput.value) return@onClick
+                            extra.onClick()
+                        }
+                    }
+                    ExtraActionState.EXPENSIVE,
+                    ExtraActionState.NOT_RESEARCHED -> imageButton("button_expensive")
+                }
+                row()
+                container {
+                    prefWidth(220f)
+                    prefHeight(80f)
+                    center()
+                    label(if (extra.state == ExtraActionState.NOT_RESEARCHED) "${extra.label} (locked)" else extra.label) {
+                        wrap = true
+                        setAlignment(Align.top, Align.center)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Internal helper used by [TileSelectionHook] implementations to draw move-mode highlights. */
+    fun setSelectionCell(pos: Position, regionName: String) {
+        val x = pos % gameSize.first
+        val y = pos / gameSize.first
+        selectionLayer.setCell(x, y, GameCell(
+            tile = StaticTiledMapTile(tilesAtlas.findRegion(regionName)),
+            x = x,
+            y = y,
+            mapWidth = gameSize.first,
+        ))
+    }
+
+    /** Clear all cells from the selection layer (highlight overlay). */
+    fun clearSelectionLayer() {
+        for (x in 0..<gameSize.first) {
+            for (y in 0..<gameSize.second) {
+                selectionLayer.setCell(x, y, null)
             }
         }
     }

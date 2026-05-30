@@ -79,6 +79,7 @@ class GameCell(
     fun addBorderMapObject(
         i: Int,
         direction: BorderDirection,
+        color: Color = Color.BLUE,
     ) {
         val animation = GdxArray((0..33).map {
             StaticTiledMapTile(tilesAtlas.findRegion("border", it))
@@ -106,7 +107,7 @@ class GameCell(
         obj.x = (i % mapWidth * HALF_TILE_WIDTH) + (i / mapWidth * HALF_TILE_WIDTH) + xOffset
         obj.y = (i / mapWidth * HALF_TILE_HEIGHT) - (i % mapWidth * HALF_TILE_HEIGHT) + yOffset
 
-        obj.properties.put("color", Color.BLUE)
+        obj.properties.put("color", color)
 
         when (direction) {
             BorderDirection.TOP_LEFT -> topLeftBorderObject = obj
