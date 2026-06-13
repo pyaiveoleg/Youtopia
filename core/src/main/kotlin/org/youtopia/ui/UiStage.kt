@@ -19,12 +19,14 @@ import ktx.scene2d.imageButton
 import ktx.scene2d.label
 import ktx.scene2d.scene2d
 import ktx.scene2d.table
+import ktx.scene2d.textButton
 import ktx.scene2d.verticalGroup
-import org.youtopia.data.Troop
-import org.youtopia.map.SelectableTiledMap
 import org.youtopia.data.GameEffect
 import org.youtopia.data.GeneralAction
+import org.youtopia.data.Troop
+import org.youtopia.map.SelectableTiledMap
 import org.youtopia.passandplay.Skills
+import org.youtopia.passandplay.UnitTypes
 import org.youtopia.server.zipline.performGeneralAction
 import org.youtopia.utils.Ref
 
@@ -38,6 +40,9 @@ class UiStage(
     onMenuClick: () -> Unit,
     showTechButton: Boolean = false,
     onTechClick: () -> Unit = {},
+    showFogToggle: Boolean = false,
+    initialFogEnabled: Boolean = true,
+    onFogToggle: () -> Boolean = { true },
 ) : Stage(uiViewport, batch) {
     val scoreLabel: Label
     val starsLabel: Label
@@ -48,6 +53,22 @@ class UiStage(
 
     init {
         actors {
+            // Top center: Score / Stars / Turn read-outs.
+            table {
+                setFillParent(true)
+                top()
+                right()
+                pad(20f)
+
+                if (showFogToggle) {
+                    textButton(fogButtonText(initialFogEnabled), style = "debug_toggle_button") {
+                        onClick {
+                            setText(fogButtonText(onFogToggle()))
+                        }
+                    }
+                }
+            }
+
             // Top center: Score / Stars / Turn read-outs.
             table {
                 setFillParent(true)
@@ -78,7 +99,7 @@ class UiStage(
                 }
             }
 
-            // Bottom-left: Menu (and Research, when enabled) — same round-button style as Pass Turn.
+            // Bottom-left: Menu (and Research, when enabled) same round-button style as Pass Turn.
             table {
                 setFillParent(true)
                 bottom()
@@ -165,7 +186,15 @@ class UiStage(
 
     fun showUnitInfoOverlay(troop: Troop, onClose: () -> Unit) {
         dismissModal()
-        val skillNames = troop.skills.joinToString(", ") { Skills.nameOf(it) }.ifEmpty { "—" }
+        val unitType = UnitTypes.byName(troop.name)
+        val skillNames = unitType?.skills
+            ?.joinToString(", ") { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
+            ?: troop.skills.joinToString(", ") { Skills.nameOf(it) }
+        val costText = unitType?.takeIf { it.recruitable }?.let { "${it.cost}*" } ?: "-"
+        val attack = unitType?.attack?.formatStat() ?: troop.attack.toString()
+        val defense = unitType?.defense?.formatStat() ?: troop.defense.toString()
+        val range = unitType?.range ?: troop.range
+        val movement = unitType?.movement ?: troop.movement
         val overlay = scene2d.table {
             setFillParent(true)
             center()
@@ -175,12 +204,13 @@ class UiStage(
                 verticalGroup {
                     space(8f)
                     label(troop.name, style = "title")
+                    label("Cost: $costText")
                     label("HP: ${troop.hp} / ${troop.maxHp}")
-                    label("Attack: ${troop.attack}")
-                    label("Defense: ${troop.defense}")
-                    label("Range: ${troop.range}")
-                    label("Movement: ${troop.movement}")
-                    label("Skills: $skillNames")
+                    label("Attack: $attack")
+                    label("Defense: $defense")
+                    label("Range: $range")
+                    label("Movement: $movement")
+                    label("Skills: ${skillNames.ifEmpty { "-" }}")
                     if (troop.isVeteran) label("Veteran")
                     horizontalGroup {
                         padTop(20f)
@@ -212,4 +242,9 @@ class UiStage(
         pixmap.dispose()
         return TextureRegionDrawable(texture)
     }
+
+    private fun fogButtonText(enabled: Boolean): String = if (enabled) "Fog ON" else "Fog OFF"
 }
+
+private fun Float.formatStat(): String =
+    if (this % 1f == 0f) toInt().toString() else toString()

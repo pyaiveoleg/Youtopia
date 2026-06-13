@@ -6,6 +6,8 @@ import com.badlogic.gdx.maps.tiled.TiledMap
 import com.badlogic.gdx.maps.tiled.TiledMapTileLayer
 import com.badlogic.gdx.maps.tiled.objects.TiledMapTileMapObject
 import com.badlogic.gdx.maps.tiled.tiles.StaticTiledMapTile
+import com.badlogic.gdx.scenes.scene2d.Actor
+import com.badlogic.gdx.scenes.scene2d.Touchable
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
 import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.badlogic.gdx.utils.Align
@@ -68,9 +70,11 @@ enum class ExtraActionState { AVAILABLE, EXPENSIVE, NOT_RESEARCHED }
 data class TileExtraAction(
     val label: String,
     val state: ExtraActionState = ExtraActionState.AVAILABLE,
+    val iconFactory: (() -> Actor)? = null,
     val onClick: () -> Unit,
 )
 
+@Suppress("TooManyFunctions")
 class SelectableTiledMap(
     gameTiles: List<Tile>,
     private val gameSize: Pair<Int, Int>,
@@ -84,10 +88,12 @@ class SelectableTiledMap(
     private var selectedTile: Pair<Int, Int>? = null
 
     private val tilesLayer get() = layers[TILES_LAYER_NAME] as TiledMapTileLayer
+    private val actionLayer get() = layers[ACTION_LAYER_NAME] as TiledMapTileLayer
     private val selectionLayer get() = layers[SELECTION_LAYER_NAME] as TiledMapTileLayer
 
     init {
         addTilesLayer(gameTiles)
+        addActionLayer()
         addSelectionLayer()
     }
 
@@ -107,6 +113,7 @@ class SelectableTiledMap(
                 y,
                 mapWidth = gameSize.first,
             )
+            cell.addFog(position)
             tilesLayer.setCell(x, y, cell)
 
             when (tile.terrain) {
@@ -179,9 +186,16 @@ class SelectableTiledMap(
         layers.add(selectionLayer)
     }
 
-    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private fun addActionLayer() {
+        val actionLayer = TiledMapTileLayer(gameSize.first, gameSize.second, TILE_WIDTH_INT, TILE_HEIGHT_INT)
+        actionLayer.name = ACTION_LAYER_NAME
+        layers.add(actionLayer)
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod", "ReturnCount")
     fun select(x: Int, y: Int) {
         val clickedPos = x + y * gameSize.first
+        if (getTilesLayerCell(clickedPos).isFogged) return
         if (hook.interceptTileClick(clickedPos)) return
         selectedTile?.let {
             selectionLayer.setCell(it.first, it.second, null)
@@ -264,7 +278,38 @@ class SelectableTiledMap(
         selectionLayer.setCell(pos % gameSize.first, pos / gameSize.first, null)
     }
 
+    fun setActionHighlights(positions: Set<Position>, regionName: String = "selection_active") {
+        clearActionHighlights()
+        positions.forEach { pos ->
+            val x = pos % gameSize.first
+            val y = pos / gameSize.first
+            actionLayer.setCell(x, y, GameCell(
+                tile = StaticTiledMapTile(tilesAtlas.findRegion(regionName)),
+                x = x,
+                y = y,
+                mapWidth = gameSize.first,
+            ))
+        }
+    }
+
+    fun clearActionHighlights() {
+        for (x in 0..<gameSize.first) {
+            for (y in 0..<gameSize.second) {
+                actionLayer.setCell(x, y, null)
+            }
+        }
+    }
+
     fun getTilesLayerCell(pos: Position) = tilesLayer.getCell(pos % gameSize.first, pos / gameSize.first) as GameCell
+
+    fun isFogged(pos: Position): Boolean = getTilesLayerCell(pos).isFogged
+
+    fun setFog(fog: Set<Position>) {
+        for (position in 0..<gameSize.first * gameSize.second) {
+            getTilesLayerCell(position).isFogged = position in fog
+        }
+        deselect()
+    }
 
     @Suppress("LongMethod")
     private fun bottomSheet(
@@ -323,7 +368,7 @@ class SelectableTiledMap(
             table {
                 padLeft(10f)
                 padRight(10f)
-                when (extra.state) {
+                val button = when (extra.state) {
                     ExtraActionState.AVAILABLE -> imageButton("button_available") {
                         onClick {
                             if (!shouldHandleInput.value) return@onClick
@@ -332,6 +377,10 @@ class SelectableTiledMap(
                     }
                     ExtraActionState.EXPENSIVE,
                     ExtraActionState.NOT_RESEARCHED -> imageButton("button_expensive")
+                }
+                extra.iconFactory?.invoke()?.let { icon ->
+                    icon.touchable = Touchable.disabled
+                    button.add(icon).size(ButtonImage.BUTTON_ICON_SIZE)
                 }
                 row()
                 container {
@@ -370,6 +419,7 @@ class SelectableTiledMap(
 
     companion object {
         private const val TILES_LAYER_NAME = "tiles"
+        private const val ACTION_LAYER_NAME = "actions"
         private const val SELECTION_LAYER_NAME = "selection"
 
         private fun circle(center: Int, radius: Int, mapSize: Pair<Int, Int>): Set<Int> = buildSet {

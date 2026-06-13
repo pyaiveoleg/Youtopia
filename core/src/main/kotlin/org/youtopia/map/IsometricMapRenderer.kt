@@ -78,6 +78,10 @@ class IsometricMapRenderer(
                 val y = (row * halfTileHeight) - (col * halfTileHeight)
 
                 val cell = layer.getCell(col, row) as? GameCell ?: continue
+                if (cell.isFogged) {
+                    cell.fogObject?.let { renderObject(it) }
+                    continue
+                }
                 val tile = cell.tile
 
                 tile?.apply {

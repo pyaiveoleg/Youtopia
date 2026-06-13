@@ -41,7 +41,7 @@ fun addPopulation(
                 background = TextureRegionDrawable(mapUiAtlas.findRegion("filled_population"))
             })
         }
-        repeat(cityLabel.targetPopulation.value - cityLabel.population.value) {
+        repeat((cityLabel.targetPopulation.value - cityLabel.population.value).coerceAtLeast(0)) {
             populationGroup.addActor(scene2d.container {
                 background = TextureRegionDrawable(mapUiAtlas.findRegion("empty_population"))
             })

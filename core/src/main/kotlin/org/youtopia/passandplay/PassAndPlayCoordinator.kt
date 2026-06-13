@@ -5,6 +5,7 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont
 import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.Touchable
 import com.badlogic.gdx.scenes.scene2d.ui.Label
+import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.badlogic.gdx.utils.Align
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.youtopia.data.Building
@@ -16,6 +17,7 @@ import org.youtopia.data.Position
 import org.youtopia.data.Skill
 import org.youtopia.data.Terrain
 import org.youtopia.data.Troop
+import org.youtopia.data.Tribe
 import org.youtopia.map.HALF_TILE_HEIGHT
 import org.youtopia.map.HALF_TILE_WIDTH
 import org.youtopia.map.SelectableTiledMap
@@ -26,8 +28,10 @@ import org.youtopia.data.TileActionAvailability
 import org.youtopia.map.ExtraActionState
 import org.youtopia.map.TileExtraAction
 import org.youtopia.map.TileSelectionHook
+import org.youtopia.server.zipline.requestAvailableTileActions
 import org.youtopia.server.zipline.syncGame
 import org.youtopia.ui.TiledMapStage
+import org.youtopia.ui.UnitIconActor
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -48,6 +52,7 @@ internal class PassAndPlayCoordinator(
     initialGame: Game,
     private val gameEffectQueue: MutableSharedFlow<GameEffect>,
     private val playerColors: List<Color>,
+    private val viewerPlayerIdx: Int? = null,
     /** Save-slot id used by [autosave]. A fresh one is minted from SaveManager for new games. */
     val saveId: String = SaveManager.newId(),
     initialTechs: List<Set<String>> = List(initialGame.players.size) { emptySet() },
@@ -68,6 +73,8 @@ internal class PassAndPlayCoordinator(
 
     /** Convenience for the tech tree UI — works on the current active player. */
     fun currentUnlockedTechs(): Set<String> = playerTechs[currentPlayerIdx]
+
+    fun currentPlayerColor(): Color = playerColors.getOrNull(currentPlayerIdx) ?: Color.WHITE
 
     // Map and stage references — assigned by GameScreen after they are constructed.
     private lateinit var tileMap: SelectableTiledMap
@@ -96,12 +103,15 @@ internal class PassAndPlayCoordinator(
      * position. When the raft returns to land at a port the original troop is restored from here.
      */
     private val raftOriginal: MutableMap<Position, Troop> = mutableMapOf()
+    private val locallyCommittedEffectKeys: MutableList<String> = mutableListOf()
 
     /** Once set, the game is over and further interactions are disabled. */
     var gameOverMessage: String? = null
         private set
     var onGameOver: ((String) -> Unit)? = null
     var onShowInfo: ((Troop, Position) -> Unit)? = null
+    var onBotAction: ((Position) -> Unit)? = null
+    private var fogEnabled: Boolean = true
 
     private val troopFont: BitmapFont by lazy { BitmapFont().apply { data.setScale(TROOP_FONT_SCALE) } }
 
@@ -116,9 +126,19 @@ internal class PassAndPlayCoordinator(
                 player.troops.forEach { (pos, troop) -> movementLeft[pos] = troop.movement.toFloat() }
             }
         }
+        revealForCurrentPlayer(currentPlayer().troops.keys + currentPlayer().cities.keys, sync = false)
+        applyFogForCurrentPlayer()
     }
 
     fun currentPlayer(): Player = _game.players[currentPlayerIdx]
+
+    fun isFogEnabled(): Boolean = fogEnabled
+
+    fun toggleFog(): Boolean {
+        fogEnabled = !fogEnabled
+        applyFogForCurrentPlayer()
+        return fogEnabled
+    }
 
     // ============================================================
     // TileSelectionHook
@@ -131,7 +151,9 @@ internal class PassAndPlayCoordinator(
         // Recruit buttons appear on tiles that are one of the current player's cities AND the tile
         // is unoccupied by any troop.
         if (pos in currentPlayer().cities && _game.players.none { it.troops.containsKey(pos) }) {
-            UnitTypes.all().forEach { unit ->
+            val recruitTribe = currentPlayer().tribe
+            val recruitColor = playerColors.getOrNull(currentPlayerIdx) ?: Color.WHITE
+            UnitTypes.recruitable().forEach { unit ->
                 if (unit.name.equals("raft", ignoreCase = true)) return@forEach
                 val state = when {
                     !isUnitUnlocked(unit) -> ExtraActionState.NOT_RESEARCHED
@@ -141,6 +163,7 @@ internal class PassAndPlayCoordinator(
                 actions.add(TileExtraAction(
                     label = "Recruit ${unit.name} (${unit.cost}*)",
                     state = state,
+                    iconFactory = { UnitIconActor(unit.name, recruitTribe, recruitColor) },
                 ) { recruit(pos, unit) })
             }
         }
@@ -169,6 +192,14 @@ internal class PassAndPlayCoordinator(
                     captureAt(pos)
                 })
             }
+        }
+
+        if (ownTroopHere != null && _game.tiles[pos].building is Building.Ruin &&
+            (ownTroopHere.readyToMove || ownTroopHere.readyToAttack)
+        ) {
+            actions.add(TileExtraAction(label = "Examine") {
+                examineRuin(pos)
+            })
         }
 
         return actions
@@ -251,8 +282,10 @@ internal class PassAndPlayCoordinator(
         )
         commit(updatedPlayer)
 
-        gameEffectQueue.tryEmit(GameEffect.UpdateStars(-unitType.cost))
+        emitLocallyCommittedEffect(GameEffect.UpdateStars(-unitType.cost))
         addTroopActor(cityPos, currentPlayerIdx)
+        revealForCurrentPlayer(listOf(cityPos))
+        refreshActionHighlights()
     }
 
     // ============================================================
@@ -295,9 +328,10 @@ internal class PassAndPlayCoordinator(
         // Compute MP cost from precomputed reachable map (we re-run the search to be safe;
         // for a small graph the cost is negligible).
         val mpLeftStart = movementLeft[from] ?: troop.movement.toFloat()
-        val (costs, _) = dijkstra(from, troop, mpLeftStart)
-        val mpUsed = costs[to] ?: 0f
+        val search = dijkstra(from, troop, mpLeftStart)
+        val mpUsed = search.costs[to] ?: 0f
         val mpRemaining = (mpLeftStart - mpUsed).coerceAtLeast(0f)
+        val travelPath = reconstructPath(search, from, to)
 
         val hasDash = Skills.hasDash(troop.skills)
         // After move: depleted MP means no further movement. Dash leaves attack available.
@@ -340,14 +374,17 @@ internal class PassAndPlayCoordinator(
         movementLeft[to] = mpRemaining
         arrivedThisTurn.remove(from)
         arrivedThisTurn.add(to)
-        if (raftOriginal.containsKey(from)) {
+        val originalRaftTroop = raftOriginal.remove(from)
+        if (originalRaftTroop != null) {
             // Keep the memory keyed by current raft pos.
-            raftOriginal[to] = raftOriginal.remove(from)!!
+            raftOriginal[to] = originalRaftTroop
         }
 
         commit(updatedPlayer)
+        revealForCurrentPlayer(travelPath)
         disarmMove()
         tileMap.deselect()
+        refreshActionHighlights()
     }
 
     /**
@@ -372,9 +409,11 @@ internal class PassAndPlayCoordinator(
         )
         movementLeft.remove(pos)
         commit(refreshedPlayer)
+        revealForCurrentPlayer(listOf(pos))
 
         tileMap.deselect()
         checkWinCondition()
+        refreshActionHighlights()
     }
 
     private fun captureVillage(villagePos: Position) {
@@ -404,6 +443,7 @@ internal class PassAndPlayCoordinator(
             tiles = newTiles,
             players = _game.players.toMutableList().apply { this[currentPlayerIdx] = updatedPlayer },
         )
+        recalculateScores()
         syncGame(_game)
 
         val cell = tileMap.getTilesLayerCell(villagePos)
@@ -414,8 +454,8 @@ internal class PassAndPlayCoordinator(
         cell.city = villagePos
         mapStage.addCityLabel(villagePos, newCity)
 
-        gameEffectQueue.tryEmit(GameEffect.UpdateTerritory(villagePos, territory))
-        gameEffectQueue.tryEmit(GameEffect.UpdateIncome(newCity.income))
+        emitLocallyCommittedEffect(GameEffect.UpdateTerritory(villagePos, territory))
+        emitLocallyCommittedEffect(GameEffect.UpdateIncome(newCity.income))
     }
 
     /** Transfer an enemy city to the current player. Triggers win check at the caller. */
@@ -451,6 +491,7 @@ internal class PassAndPlayCoordinator(
         newPlayers[ownerIdx] = survivingOwner
         newPlayers[currentPlayerIdx] = updatedNewOwner
         _game = _game.copy(tiles = newTiles, players = newPlayers)
+        recalculateScores()
         syncGame(_game)
 
         // Re-skin city cell to new owner.
@@ -458,7 +499,8 @@ internal class PassAndPlayCoordinator(
         cell.owner = currentPlayerIdx
         cell.city = cityPos
 
-        gameEffectQueue.tryEmit(GameEffect.UpdateTerritory(cityPos, cityData.territory))
+        emitLocallyCommittedEffect(GameEffect.UpdateTerritory(cityPos, cityData.territory))
+        emitLocallyCommittedEffect(GameEffect.UpdateIncome(cityData.income))
 
         // Track who lost a capital — used by the end-game check.
         if (cityData.isCapital) {
@@ -467,6 +509,85 @@ internal class PassAndPlayCoordinator(
     }
 
     private val lostCapitalPlayers: MutableSet<Int> = mutableSetOf()
+
+    private fun examineRuin(pos: Position) {
+        val troop = currentPlayer().troops[pos] ?: return
+        val tile = _game.tiles[pos]
+        if (tile.building !is Building.Ruin) return
+
+        val exhaustedTroop = troop.copy(readyToMove = false, readyToAttack = false)
+        val newTiles = _game.tiles.toMutableList()
+        newTiles[pos] = tile.copy(building = null)
+        _game = _game.copy(
+            tiles = newTiles,
+            players = _game.players.toMutableList().apply {
+                this[currentPlayerIdx] = currentPlayer().copy(
+                    troops = currentPlayer().troops + (pos to exhaustedTroop),
+                )
+            },
+        )
+        movementLeft.remove(pos)
+        recalculateScores()
+        syncGame(_game)
+        autosave()
+        emitLocallyCommittedEffect(GameEffect.DestroyBuilding(pos, underlyingResource = null, underlyingResourceTribe = null))
+
+        val isWaterRuin = tile.terrain == Terrain.WATER || tile.terrain == Terrain.OCEAN
+        if (isWaterRuin) {
+            replaceTroopFromRuin(pos, "rammer")
+        } else {
+            when (RuinReward.entries[(pos + _game.turn + currentPlayerIdx) % RuinReward.entries.size]) {
+                RuinReward.RESOURCES -> gameEffectQueue.tryEmit(GameEffect.UpdateStars(RUIN_RESOURCE_STARS))
+                RuinReward.POPULATION -> {
+                    val capital = currentPlayer().cities.entries.firstOrNull { it.value.isCapital }?.key
+                        ?: currentPlayer().cities.keys.firstOrNull()
+                    if (capital != null) repeat(RUIN_POPULATION) {
+                        gameEffectQueue.tryEmit(GameEffect.AddPopulation(from = pos, to = capital))
+                    }
+                }
+                RuinReward.EXPLORER -> revealExactForCurrentPlayer(visibleAround(pos, EXPLORER_REVEAL_RADIUS))
+                RuinReward.NEW_FRIENDS -> replaceTroopFromRuin(pos, "swordsman", veteran = true)
+            }
+        }
+
+        refreshTroopLabel(pos)
+        tileMap.deselect()
+        refreshActionHighlights()
+    }
+
+    private fun replaceTroopFromRuin(pos: Position, unitName: String, veteran: Boolean = false) {
+        val unitType = UnitTypes.byName(unitName) ?: return
+        val troop = Troop(
+            name = unitType.name,
+            readyToMove = false,
+            readyToAttack = false,
+            hp = unitType.hp,
+            maxHp = unitType.hp,
+            attack = unitType.attack.roundToInt(),
+            defense = unitType.defense.roundToInt(),
+            range = unitType.range,
+            movement = unitType.movement,
+            experience = if (veteran) 3 else 0,
+            veteranExperience = 3,
+            isVeteran = veteran,
+            price = unitType.cost,
+            city = 0,
+            skills = unitType.skills.mapNotNull(Skills::parse),
+        )
+        _game = _game.copy(players = _game.players.toMutableList().apply {
+            this[currentPlayerIdx] = currentPlayer().copy(troops = currentPlayer().troops + (pos to troop))
+        })
+        recalculateScores()
+        syncGame(_game)
+        autosave()
+    }
+
+    private enum class RuinReward {
+        RESOURCES,
+        POPULATION,
+        EXPLORER,
+        NEW_FRIENDS,
+    }
 
     private fun checkWinCondition() {
         if (gameOverMessage != null) return
@@ -533,6 +654,8 @@ internal class PassAndPlayCoordinator(
         val hasEscape = Skills.hasEscape(attackerTroop.skills)
         val hasPersist = Skills.hasPersist(attackerTroop.skills)
         val killedDefender = defenderHpAfter <= 0
+        val attackerMovesIntoDefenderTile = killedDefender && attackerType.range == 1
+        val attackerFinalPos = if (attackerMovesIntoDefenderTile) defenderPos else attackerPos
 
         val newPlayers = _game.players.toMutableList()
 
@@ -543,17 +666,31 @@ internal class PassAndPlayCoordinator(
             raftOriginal.remove(attackerPos)
             newPlayers[currentPlayerIdx] = attackerPlayer.copy(troops = attackerPlayer.troops - attackerPos)
         } else {
-            // Persist: if defender died, attacker may attack again. Escape: attacker may still move.
+            // Persist: if defender died, attacker may attack again. Escape: a rider-style unit
+            // may move after a non-lethal hit even if it had already spent movement this turn.
             val keepAttack = killedDefender && hasPersist
-            val keepMove = hasEscape && (movementLeft[attackerPos] ?: 0f) > MP_EPSILON
+            val keepMove = hasEscape && !killedDefender
             val updatedAttacker = attackerTroop.copy(
                 hp = attackerHpAfter,
                 readyToMove = keepMove,
                 readyToAttack = keepAttack,
             )
             newPlayers[currentPlayerIdx] = attackerPlayer.copy(
-                troops = attackerPlayer.troops + (attackerPos to updatedAttacker),
+                troops = (attackerPlayer.troops - attackerPos) + (attackerFinalPos to updatedAttacker),
             )
+            if (attackerFinalPos != attackerPos) {
+                troopActors.remove(attackerPos)?.remove()
+                addTroopActor(attackerFinalPos, currentPlayerIdx)
+                arrivedThisTurn.remove(attackerPos)
+                arrivedThisTurn.add(attackerFinalPos)
+                raftOriginal.remove(attackerPos)?.let { raftOriginal[attackerFinalPos] = it }
+            }
+            movementLeft.remove(attackerPos)
+            if (keepMove) {
+                movementLeft[attackerFinalPos] = max(movementLeft[attackerFinalPos] ?: 0f, attackerTroop.movement.toFloat())
+            } else {
+                movementLeft.remove(attackerFinalPos)
+            }
         }
 
         // Update or remove defender (read fresh in case we just touched the same player; here they're distinct)
@@ -572,18 +709,18 @@ internal class PassAndPlayCoordinator(
         _game = _game.copy(players = newPlayers)
         syncGame(_game)
 
-        if (attackerHpAfter > 0) refreshTroopLabel(attackerPos)
+        if (attackerHpAfter > 0) refreshTroopLabel(attackerFinalPos)
         if (defenderHpAfter > 0) refreshTroopLabel(defenderPos)
-
         // After resolving, decide whether to re-arm the attacker for a follow-up action.
         disarmMove()
-        val survivor = newPlayers[currentPlayerIdx].troops[attackerPos]
+        val survivor = currentPlayer().troops[attackerFinalPos]
         if (survivor != null && (survivor.readyToAttack || survivor.readyToMove)) {
-            armMove(attackerPos)
+            armMove(attackerFinalPos)
         } else {
             tileMap.deselect()
         }
         checkWinCondition()
+        refreshActionHighlights()
     }
 
     private fun enemyTargetsInRange(from: Position, range: Int): Set<Position> {
@@ -599,6 +736,7 @@ internal class PassAndPlayCoordinator(
             val ny = cy + dy
             if (nx !in 0 until width || ny !in 0 until height) continue
             val pos = ny * width + nx
+            if (pos in effectiveCurrentPlayerFog()) continue
             _game.players.forEachIndexed { idx, p ->
                 if (idx != currentPlayerIdx && pos in p.troops) targets.add(pos)
             }
@@ -646,7 +784,14 @@ internal class PassAndPlayCoordinator(
      * every turn, so cities never reach `targetPopulation` and never level up.
      */
     fun mirrorServerEffect(effect: GameEffect) {
+        if (consumeLocallyCommittedEffect(effect)) {
+            recalculateScores()
+            autosave()
+            return
+        }
         _game = _game.applyMirroredEffect(effect, currentPlayerIdx)
+        recalculateScores()
+        autosave()
     }
 
     /** Try to research [techId] for the active player. Returns true on success. */
@@ -659,9 +804,211 @@ internal class PassAndPlayCoordinator(
         playerTechs[currentPlayerIdx].add(techId)
         val updatedPlayer = player.copy(stars = player.stars - cost)
         commit(updatedPlayer)
-        gameEffectQueue.tryEmit(GameEffect.UpdateStars(-cost))
         return true
     }
+
+    // ============================================================
+    // Bot
+    // ============================================================
+
+    fun playBotTurn() {
+        if (gameOverMessage != null) return
+
+        recruitForBot()
+        var actions = 0
+        while (actions < BOT_ACTION_LIMIT) {
+            if (gameOverMessage != null) return
+            val progressed = captureBestBotTarget() || attackBestBotTarget() || moveBestBotTroop()
+            if (!progressed) break
+            actions++
+        }
+        recruitForBot()
+        checkWinCondition()
+        autosave()
+    }
+
+    private fun captureBestBotTarget(): Boolean {
+        val target = currentPlayer().troops.keys
+            .filter(::canCaptureAt)
+            .maxByOrNull(::captureScoreAt)
+            ?: return false
+        notifyVisibleBotAction(target)
+        captureAt(target)
+        return true
+    }
+
+    private fun attackBestBotTarget(): Boolean {
+        val best = currentPlayer().troops.entries
+            .filter { (_, troop) -> troop.readyToAttack }
+            .flatMap { (from, troop) ->
+                enemyTargetsInRange(from, troop.range).map { target -> from to target }
+            }
+            .maxByOrNull { (from, target) -> attackScore(from, target) }
+            ?: return false
+        notifyVisibleBotAction(best.second)
+        performAttack(best.first, best.second)
+        return true
+    }
+
+    @Suppress("ReturnCount")
+    private fun moveBestBotTroop(): Boolean {
+        val candidates = currentPlayer().troops.entries
+            .filter { (_, troop) -> troop.readyToMove }
+            .flatMap { (from, troop) ->
+                val mpLeft = movementLeft[from] ?: troop.movement.toFloat()
+                if (mpLeft <= MP_EPSILON) return@flatMap emptyList<BotMove>()
+                val search = dijkstra(from, troop, mpLeft)
+                search.reachable.map { to ->
+                    BotMove(from = from, to = to, score = moveScoreFor(to) - moveScoreFor(from))
+                }
+            }
+        val best = candidates.maxByOrNull { it.score } ?: return false
+        if (best.score <= BOT_MIN_MOVE_GAIN) return false
+        notifyVisibleBotAction(best.to)
+        performMove(best.from, best.to)
+        return true
+    }
+
+    private fun recruitForBot() {
+        val recruitable = UnitTypes.recruitable()
+            .filterNot { it.name.equals(RAFT_NAME, ignoreCase = true) }
+            .filter(::isUnitUnlocked)
+            .sortedByDescending(::unitPower)
+
+        currentPlayer().cities.keys
+            .sortedBy { distanceToNearestEnemyCapital(it) }
+            .forEach { cityPos ->
+                val player = currentPlayer()
+                if (_game.players.any { it.troops.containsKey(cityPos) }) return@forEach
+            val unit = recruitable.firstOrNull { it.cost <= player.stars } ?: return@forEach
+            notifyVisibleBotAction(cityPos)
+            recruit(cityPos, unit)
+            }
+    }
+
+    private fun notifyVisibleBotAction(pos: Position) {
+        if (pos in effectiveViewerFog()) return
+        onBotAction?.invoke(pos)
+        Thread.sleep(BOT_ACTION_PAUSE_MS)
+    }
+
+    private fun canCaptureAt(pos: Position): Boolean {
+        val troop = currentPlayer().troops[pos] ?: return false
+        if (!troop.readyToMove || pos in arrivedThisTurn) return false
+        val tile = _game.tiles[pos]
+        return pos !in currentPlayer().cities &&
+            (tile.building is Building.Village || tile.building is Building.City)
+    }
+
+    private fun captureScoreAt(pos: Position): Int {
+        val tile = _game.tiles[pos]
+        val ownerIdx = _game.players.indexOfFirst { pos in it.cities }
+        val city = ownerIdx.takeIf { it >= 0 }?.let { _game.players[it].cities[pos] }
+        return when {
+            city?.isCapital == true -> 10_000
+            tile.building is Building.City -> 2_000
+            tile.building is Building.Village -> 800
+            else -> 0
+        }
+    }
+
+    @Suppress("ReturnCount")
+    private fun attackScore(attackerPos: Position, defenderPos: Position): Int {
+        val attacker = currentPlayer().troops[attackerPos] ?: return Int.MIN_VALUE
+        val defenderOwnerIdx = _game.players.indexOfFirst { defenderPos in it.troops }
+        if (defenderOwnerIdx < 0 || defenderOwnerIdx == currentPlayerIdx) return Int.MIN_VALUE
+        val defenderPlayer = _game.players[defenderOwnerIdx]
+        val defender = defenderPlayer.troops[defenderPos] ?: return Int.MIN_VALUE
+        val damage = estimateAttackDamage(attacker, defender, defenderPlayer, defenderPos)
+        val killBonus = if (defender.hp - damage.first <= 0) 900 else 0
+        val capitalBonus = if (defenderPos in defenderPlayer.cities &&
+            defenderPlayer.cities[defenderPos]?.isCapital == true
+        ) 500 else 0
+        return damage.first * 30 - damage.second * 18 + killBonus + capitalBonus + defender.price * 20
+    }
+
+    private fun estimateAttackDamage(
+        attacker: Troop,
+        defender: Troop,
+        defenderPlayer: Player,
+        defenderPos: Position,
+    ): Pair<Int, Int> {
+        val attackerType = UnitTypes.byName(attacker.name) ?: return 0 to 0
+        val defenderType = UnitTypes.byName(defender.name) ?: return 0 to 0
+        val attackForce = attackerType.attack * (attacker.hp.toFloat() / attacker.maxHp.toFloat())
+        val defenceBonus = if (defenderPos in defenderPlayer.cities) CITY_DEFENCE_BONUS else 1f
+        val defenceForce = defenderType.defense * (defender.hp.toFloat() / defender.maxHp.toFloat()) * defenceBonus
+        val total = attackForce + defenceForce
+        val attackResult = if (total > 0f) safeRound((attackForce / total) * attackerType.attack * COMBAT_MULT) else 0
+        val defenceResult = if (total > 0f) safeRound((defenceForce / total) * defenderType.defense * COMBAT_MULT) else 0
+        val skipRetaliation = attackerType.range > 1 ||
+            Skills.hasSurprise(attacker.skills) ||
+            Skills.hasStiff(defender.skills)
+        return attackResult to if (skipRetaliation || defender.hp - attackResult <= 0) 0 else defenceResult
+    }
+
+    private fun moveScoreFor(pos: Position): Int {
+        val tile = _game.tiles[pos]
+        val captureScore = if (canApproachForCapture(pos)) captureScoreAt(pos) else 0
+        val enemyCapitalPressure = 700 - distanceToNearestEnemyCapital(pos) * 35
+        val enemyCityPressure = 420 - distanceToNearestEnemyCity(pos) * 24
+        val homeDefence = 260 - distanceToNearestThreatenedOwnCity(pos) * 18
+        val terrainBonus = if (tile.terrain == Terrain.MOUNTAIN) 35 else 0
+        return captureScore + enemyCapitalPressure + enemyCityPressure + homeDefence + terrainBonus
+    }
+
+    private fun canApproachForCapture(pos: Position): Boolean =
+        pos !in currentPlayer().cities &&
+            (_game.tiles[pos].building is Building.Village || _game.tiles[pos].building is Building.City)
+
+    private fun distanceToNearestEnemyCapital(pos: Position): Int =
+        enemyPlayerIndices()
+            .flatMap { idx -> _game.players[idx].cities.filter { it.value.isCapital }.keys }
+            .minOfOrNull { distance(pos, it) }
+            ?: BOT_FAR_DISTANCE
+
+    private fun distanceToNearestEnemyCity(pos: Position): Int =
+        enemyPlayerIndices()
+            .flatMap { idx -> _game.players[idx].cities.keys }
+            .minOfOrNull { distance(pos, it) }
+            ?: BOT_FAR_DISTANCE
+
+    private fun distanceToNearestThreatenedOwnCity(pos: Position): Int {
+        val enemyTroops = enemyPlayerIndices().flatMap { idx -> _game.players[idx].troops.keys }
+        if (enemyTroops.isEmpty()) return BOT_FAR_DISTANCE
+        return currentPlayer().cities.keys
+            .filter { cityPos -> enemyTroops.any { distance(cityPos, it) <= BOT_CITY_THREAT_RANGE } }
+            .minOfOrNull { distance(pos, it) }
+            ?: BOT_FAR_DISTANCE
+    }
+
+    private fun enemyPlayerIndices(): List<Int> =
+        _game.players.indices.filter { it != currentPlayerIdx && it !in lostCapitalPlayers }
+
+    private fun distance(a: Position, b: Position): Int {
+        val width = _game.size.first
+        return max(abs(a % width - b % width), abs(a / width - b / width))
+    }
+
+    private fun unitPower(unit: UnitType): Float {
+        val skillScore = unit.skills.sumOf {
+            when (it.lowercase()) {
+                "persist" -> 7
+                "dash", "escape", "surprise" -> 4
+                "fortify" -> 2
+                "stiff" -> 1
+                else -> 0
+            }.toInt()
+        }
+        return unit.attack * 5f + unit.defense * 3f + unit.hp / 2f +
+            unit.movement * 4f + unit.range * 3f + skillScore - unit.cost * 0.35f
+    }
+
+    private data class BotMove(
+        val from: Position,
+        val to: Position,
+        val score: Int,
+    )
 
     // ============================================================
     // Turn management
@@ -687,6 +1034,7 @@ internal class PassAndPlayCoordinator(
             // Match the server's per-pass-turn bump so saves and UI agree.
             turn = _game.turn + 1,
         )
+        recalculateScores()
         autosave()
         disarmMove()
 
@@ -694,9 +1042,12 @@ internal class PassAndPlayCoordinator(
         movementLeft.clear()
         arrivedThisTurn.clear()
         currentPlayer().troops.forEach { (pos, troop) -> movementLeft[pos] = troop.movement.toFloat() }
+        revealForCurrentPlayer(currentPlayer().troops.keys + currentPlayer().cities.keys, sync = false)
+        applyFogForCurrentPlayer()
         // Refresh visuals — previous player's troops switch from "greyed self" to "full enemy",
         // and the now-active player's troops snap from "enemy" to "ready self".
         refreshAllTroopLabels()
+        refreshActionHighlights()
     }
 
     // ============================================================
@@ -705,27 +1056,44 @@ internal class PassAndPlayCoordinator(
 
     private fun addTroopActor(pos: Position, ownerIdx: Int) {
         if (!::mapStage.isInitialized) return
+        if (pos in effectiveViewerFog()) return
         val baseColor = playerColors.getOrNull(ownerIdx) ?: Color.WHITE
         val troop = _game.players[ownerIdx].troops[pos]
+        val tribe = _game.players[ownerIdx].tribe
         val isOwnTurn = ownerIdx == currentPlayerIdx
         val canAct = troop != null && isOwnTurn && (troop.readyToMove || troop.readyToAttack)
         // Dim used-up units belonging to the current player so the player sees at a glance which
         // troops still have actions left this turn.
         val color = if (isOwnTurn && !canAct && troop != null) baseColor.cpy().mul(GREYED_OUT, GREYED_OUT, GREYED_OUT, 1f) else baseColor
-        val text = troopLabelText(troop?.name, troop?.hp)
-        val style = Label.LabelStyle(troopFont, color)
-        val label = Label(text, style)
-        label.setAlignment(Align.center)
+        val actor = troopVisualActor(troop, tribe, color)
         // Critical: the troop label is a purely visual overlay on top of the tile actor — if it
         // were touchable the tile underneath would never receive the click and the action menu
         // wouldn't open when the player taps their unit.
-        label.touchable = Touchable.disabled
+        actor.touchable = Touchable.disabled
         val mapWidth = _game.size.first
         val tileOriginX = (pos % mapWidth * HALF_TILE_WIDTH) + (pos / mapWidth * HALF_TILE_WIDTH) + TROOP_TILE_LEFT_OFFSET
         val tileOriginY = (pos / mapWidth * HALF_TILE_HEIGHT) - (pos % mapWidth * HALF_TILE_HEIGHT) + TROOP_TILE_BOTTOM_OFFSET
-        label.setBounds(tileOriginX, tileOriginY, TILE_WIDTH_INT.toFloat(), TILE_HEIGHT_INT.toFloat())
-        mapStage.addActor(label)
-        troopActors[pos] = label
+        actor.setBounds(tileOriginX, tileOriginY, TILE_WIDTH_INT.toFloat(), TILE_HEIGHT_INT.toFloat())
+        mapStage.addActor(actor)
+        troopActors[pos] = actor
+    }
+
+    private fun troopVisualActor(troop: Troop?, tribe: Tribe, color: Color): Actor {
+        if (troop == null) {
+            val style = Label.LabelStyle(troopFont, color)
+            return Label(troopLabelText(null, null), style).apply {
+                setAlignment(Align.center)
+            }
+        }
+
+        return Table().apply {
+            center()
+            add(UnitIconActor(troop.name, tribe, color)).size(TROOP_IMAGE_SIZE)
+            row()
+            add(Label(troop.hp.toString(), Label.LabelStyle(troopFont, color)).apply {
+                setAlignment(Align.center)
+            }).width(TROOP_IMAGE_SIZE).height(TROOP_HP_LABEL_HEIGHT)
+        }
     }
 
     private fun refreshTroopLabel(pos: Position) {
@@ -745,6 +1113,110 @@ internal class PassAndPlayCoordinator(
         return "$letter $hpText"
     }
 
+    private fun revealForCurrentPlayer(origins: Iterable<Position>, sync: Boolean = true) {
+        if (revealForPlayer(currentPlayerIdx, origins) && sync) {
+            syncGame(_game)
+            autosave()
+        }
+        applyFogForCurrentPlayer()
+    }
+
+    private fun revealExactForCurrentPlayer(positions: Set<Position>) {
+        val player = currentPlayer()
+        val newFog = player.fog - positions
+        if (newFog == player.fog) return
+        _game = _game.copy(players = _game.players.toMutableList().apply {
+            this[currentPlayerIdx] = player.copy(fog = newFog)
+        })
+        recalculateScores()
+        syncGame(_game)
+        autosave()
+        applyFogForCurrentPlayer()
+    }
+
+    @Suppress("ReturnCount")
+    private fun revealForPlayer(playerIdx: Int, origins: Iterable<Position>): Boolean {
+        val player = _game.players[playerIdx]
+        if (player.fog.isEmpty()) return false
+        val revealed = origins.flatMap { visibleAround(it, visibilityRadiusAt(it)) }.toSet()
+        val newFog = player.fog - revealed
+        if (newFog == player.fog) return false
+        _game = _game.copy(players = _game.players.toMutableList().apply {
+            this[playerIdx] = player.copy(fog = newFog)
+        })
+        recalculateScores()
+        return true
+    }
+
+    private fun applyFogForCurrentPlayer() {
+        if (!::tileMap.isInitialized || !::mapStage.isInitialized) return
+        val fog = effectiveViewerFog()
+        tileMap.setFog(fog)
+        mapStage.setVisiblePositions(allPositions() - fog)
+        refreshAllTroopLabels()
+        refreshActionHighlights()
+    }
+
+    private fun refreshActionHighlights() {
+        if (!::tileMap.isInitialized) return
+        if (gameOverMessage != null || viewerPlayerIdx != null && viewerPlayerIdx != currentPlayerIdx) {
+            tileMap.clearActionHighlights()
+            return
+        }
+        val fog = effectiveViewerFog()
+        val activeUnits = currentPlayer().troops
+            .filter { (pos, troop) -> pos !in fog && (troop.readyToMove || troop.readyToAttack) }
+            .keys
+        val recruitCities = currentPlayer().cities.keys.filter { pos ->
+            pos !in fog && _game.players.none { it.troops.containsKey(pos) } && canRecruitAt(pos)
+        }
+        val availableTileActions = currentPlayer().cities.values
+            .flatMap { it.territory }
+            .filter { pos -> pos !in fog && pos in _game.tiles.indices }
+            .filter { pos ->
+                requestAvailableTileActions(pos).any { action ->
+                    transformAvailability(action) == TileActionAvailability.AVAILABLE
+                }
+            }
+        tileMap.setActionHighlights((activeUnits + recruitCities + availableTileActions).toSet())
+    }
+
+    private fun canRecruitAt(pos: Position): Boolean =
+        pos in currentPlayer().cities &&
+            UnitTypes.recruitable()
+                .filterNot { it.name.equals(RAFT_NAME, ignoreCase = true) }
+                .any { isUnitUnlocked(it) && currentPlayer().stars >= it.cost }
+
+    private fun viewerFog(): Set<Position> {
+        val viewerIdx = viewerPlayerIdx ?: currentPlayerIdx
+        return _game.players.getOrNull(viewerIdx)?.fog ?: currentPlayer().fog
+    }
+
+    private fun effectiveViewerFog(): Set<Position> =
+        if (fogEnabled) viewerFog() else emptySet()
+
+    private fun effectiveCurrentPlayerFog(): Set<Position> =
+        if (fogEnabled) currentPlayer().fog else emptySet()
+
+    private fun visibilityRadiusAt(pos: Position): Int =
+        if (_game.tiles[pos].terrain == Terrain.MOUNTAIN) MOUNTAIN_VISIBILITY_RADIUS else NORMAL_VISIBILITY_RADIUS
+
+    private fun visibleAround(center: Position, radius: Int): Set<Position> {
+        val width = _game.size.first
+        val height = _game.size.second
+        val cx = center % width
+        val cy = center / width
+        return buildSet {
+            for (dy in -radius..radius) for (dx in -radius..radius) {
+                val nx = cx + dx
+                val ny = cy + dy
+                if (nx in 0 until width && ny in 0 until height) add(ny * width + nx)
+            }
+        }
+    }
+
+    private fun allPositions(): Set<Position> = (0..<_game.size.first * _game.size.second).toSet()
+
     // ============================================================
     // Helpers
     // ============================================================
@@ -753,8 +1225,33 @@ internal class PassAndPlayCoordinator(
         _game = _game.copy(players = _game.players.toMutableList().apply {
             this[currentPlayerIdx] = updatedPlayer
         })
+        recalculateScores()
         syncGame(_game)
         autosave()
+    }
+
+    private fun recalculateScores() {
+        _game = _game.withRecalculatedScores(playerTechs.map { it.toSet() })
+    }
+
+    private fun emitLocallyCommittedEffect(effect: GameEffect) {
+        locallyCommittedEffectKeys += effect.localMirrorKey()
+        gameEffectQueue.tryEmit(effect)
+    }
+
+    private fun consumeLocallyCommittedEffect(effect: GameEffect): Boolean {
+        val idx = locallyCommittedEffectKeys.indexOf(effect.localMirrorKey())
+        if (idx < 0) return false
+        locallyCommittedEffectKeys.removeAt(idx)
+        return true
+    }
+
+    private fun GameEffect.localMirrorKey(): String = when (this) {
+        is GameEffect.UpdateStars -> "stars:$delta"
+        is GameEffect.UpdateIncome -> "income:$delta"
+        is GameEffect.UpdateTerritory -> "territory:$city:${territory.sorted().joinToString(",")}"
+        is GameEffect.DestroyBuilding -> "destroy:$cell"
+        else -> toString()
     }
 
     /** Persist current game + tech state under [saveId] so the player can resume later. */
@@ -774,14 +1271,22 @@ internal class PassAndPlayCoordinator(
     // Movement search — float MP, road = 0.5, forest/mountain off-road = terminal.
     // ============================================================
 
+    private data class MoveSearch(
+        val costs: Map<Position, Float>,
+        val reachable: Set<Position>,
+        val previous: Map<Position, Position>,
+    )
+
+    @Suppress("CyclomaticComplexMethod")
     private fun dijkstra(
         from: Position,
         troop: Troop,
         mpLeft: Float,
-    ): Pair<Map<Position, Float>, Set<Position>> {
+    ): MoveSearch {
         val isRaft = troop.name.equals(RAFT_NAME, ignoreCase = true)
         val occupied = _game.players.flatMap { it.troops.keys }.toSet() - from
         val costs = mutableMapOf(from to 0f)
+        val previous = mutableMapOf<Position, Position>()
         // Visited terminals are reachable but cannot be expanded further.
         val reachable = mutableSetOf<Position>()
         // Simple priority queue via a sorted ArrayDeque (small graphs in practice).
@@ -798,7 +1303,7 @@ internal class PassAndPlayCoordinator(
                 (curTile.terrain == Terrain.FOREST || curTile.terrain == Terrain.MOUNTAIN)
             if (terminalHere) continue
             for (next in neighbours(cur)) {
-                if (next in occupied) continue
+                if (next in effectiveCurrentPlayerFog()) continue
                 val nextTile = _game.tiles[next]
                 if (!canTraverse(isRaft, nextTile)) continue
                 // A step along the road network is cheap. We count it as a road step if either
@@ -813,19 +1318,31 @@ internal class PassAndPlayCoordinator(
                 val prev = costs[next]
                 if (prev == null || newCost < prev) {
                     costs[next] = newCost
-                    reachable.add(next)
+                    previous[next] = cur
+                    if (next !in occupied) reachable.add(next)
                     queue.addLast(next)
                 }
             }
         }
-        return costs to reachable
+        return MoveSearch(costs, reachable, previous)
     }
 
     private fun reachableCellsFor(from: Position, troop: Troop, mpLeft: Float): Set<Position> {
-        val (_, reachable) = dijkstra(from, troop, mpLeft)
-        return reachable - from
+        return dijkstra(from, troop, mpLeft).reachable - from
     }
 
+    private fun reconstructPath(search: MoveSearch, from: Position, to: Position): List<Position> {
+        if (from == to) return listOf(from)
+        val path = mutableListOf(to)
+        var cur = to
+        while (cur != from) {
+            cur = search.previous[cur] ?: return listOf(from, to)
+            path.add(cur)
+        }
+        return path.asReversed()
+    }
+
+    @Suppress("ReturnCount")
     private fun canTraverse(isRaft: Boolean, tile: org.youtopia.data.Tile): Boolean {
         val isWater = tile.terrain == Terrain.WATER || tile.terrain == Terrain.OCEAN
         if (isRaft) {
@@ -834,6 +1351,7 @@ internal class PassAndPlayCoordinator(
         }
         // Land troop: cannot enter water, EXCEPT onto a port tile (where it becomes a raft).
         if (isWater) return tile.building is Building.Port
+        if (tile.terrain == Terrain.MOUNTAIN && "climbing" !in currentUnlockedTechs()) return false
         return true
     }
 
@@ -882,15 +1400,26 @@ internal class PassAndPlayCoordinator(
         const val EPSILON: Float = 1e-7f
         const val CITY_DEFENCE_BONUS: Float = 1.5f
         const val TROOP_FONT_SCALE: Float = 5f
+        const val TROOP_IMAGE_SIZE: Float = 235f
+        const val TROOP_HP_LABEL_HEIGHT: Float = 60f
         // Matches the offsets used by TiledMapActor/TiledMapStage when placing tile actors.
         const val TROOP_TILE_LEFT_OFFSET: Float = 120f
         const val TROOP_TILE_BOTTOM_OFFSET: Float = 178f
         const val NORMAL_COST: Float = 1f
         const val ROAD_COST: Float = 0.5f
+        const val NORMAL_VISIBILITY_RADIUS: Int = 1
+        const val MOUNTAIN_VISIBILITY_RADIUS: Int = 2
         const val MP_EPSILON: Float = 1e-3f
         const val GREYED_OUT: Float = 0.45f
+        const val BOT_ACTION_LIMIT: Int = 80
+        const val BOT_MIN_MOVE_GAIN: Int = 4
+        const val BOT_FAR_DISTANCE: Int = 1000
+        const val BOT_CITY_THREAT_RANGE: Int = 5
+        const val BOT_ACTION_PAUSE_MS: Long = 450L
+        const val RUIN_RESOURCE_STARS: Int = 10
+        const val RUIN_POPULATION: Int = 3
+        const val EXPLORER_REVEAL_RADIUS: Int = 5
         const val RAFT_NAME: String = "Raft"
         const val RAFT_MOVEMENT: Int = 2
     }
 }
-

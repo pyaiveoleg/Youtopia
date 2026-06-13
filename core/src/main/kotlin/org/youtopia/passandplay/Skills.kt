@@ -28,6 +28,7 @@ object Skills {
         "heal" to Skill.Heal,
         "independent" to Skill.Independent,
         "infiltrate" to Skill.Infiltrate,
+        "static" to Skill.Static,
     )
 
     val byInstance: Map<Skill, String> = byId.entries.associate { (k, v) -> v to k }

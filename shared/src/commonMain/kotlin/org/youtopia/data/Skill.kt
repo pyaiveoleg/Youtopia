@@ -20,6 +20,7 @@ sealed interface Skill {
     @Serializable data object Sneak : Skill
     @Serializable data object Splash : Skill
     @Serializable data object Stiff : Skill
+    @Serializable data object Static : Skill
     @Serializable data object Stomp : Skill
     @Serializable data object Surprise : Skill
 }

@@ -1,0 +1,25 @@
+{
+  "name": "Ruined Lakes",
+  "width": 18,
+  "height": 18,
+  "rows": [
+    "ffff....m.....ffff",
+    "ffVf..mmxm..ffVfff",
+    "fa....m..R..m....h",
+    "..C.....www.....C.",
+    "...a...wwsww...h..",
+    "....m.wwuUww.m....",
+    "..R...wwssww...R..",
+    ".....wwwsswww.....",
+    "..mm..wwssww..mm..",
+    "..mm..wwssww..mm..",
+    ".....wwwsswww.....",
+    "..R...wwssww...R..",
+    "....m.wwuUww.m....",
+    "...h...wwsww...a..",
+    ".V......www......V",
+    "h....m..R..m....af",
+    "fffVff..mxmm..fVff",
+    "ffff.....m....ffff"
+  ]
+}

@@ -11,6 +11,8 @@ import org.youtopia.data.Tribe
 
 val tilesAtlas = TextureAtlas(Gdx.files.internal("visuals.atlas"))
 val mapUiAtlas = TextureAtlas(Gdx.files.internal("map_ui_visuals.atlas"))
+val unitAtlas = TextureAtlas(Gdx.files.internal("unit_visuals.atlas"))
+val tribeHeadsAtlas = TextureAtlas(Gdx.files.internal("tribe_heads.atlas"))
 
 fun getResourceAtlasName(
     resource: Resource,
@@ -53,7 +55,7 @@ fun TileAction.image() = when (this) {
     is TileAction.CollectResource -> getResourceAtlasName(resource, tribe)
     is TileAction.DestroyBuilding -> "destroy"
     is TileAction.GrowForest -> "grow_forest"
-    is TileAction.Recruit -> TODO()
+    is TileAction.Recruit -> "button_available"
 }
 
 fun getTerrainAtlasName(

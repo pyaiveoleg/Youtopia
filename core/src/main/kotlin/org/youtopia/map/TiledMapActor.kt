@@ -10,6 +10,7 @@ class TiledMapActor(
     override fun hit(x: Float, y: Float, touchable: Boolean): Actor? {
         if (touchable && this.touchable != Touchable.enabled) return null
         if (!isVisible) return null
+        if (cell.isFogged) return null
         return if (
             x * height / width + y > height / 2 &&
             x * height / width + y < height * 1.5f &&

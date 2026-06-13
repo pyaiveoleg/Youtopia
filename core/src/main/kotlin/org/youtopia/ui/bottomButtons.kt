@@ -6,4 +6,5 @@ import ktx.scene2d.table
 val bottomButtons = scene2d.table {
     setFillParent(true)
     bottom()
+    padBottom(170f)
 }

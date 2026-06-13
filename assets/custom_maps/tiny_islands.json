@@ -1,0 +1,23 @@
+{
+  "name": "Tiny Islands",
+  "width": 16,
+  "height": 16,
+  "rows": [
+    "oooooooooooooooo",
+    "oooowwwwwwwwoooo",
+    "ooww....u...wwoo",
+    "oww.C..ff..V.wwo",
+    "ow..a..ff..h..wo",
+    "ow..m..R...m..wo",
+    "oww....ww....wwo",
+    "oowwwwswwswwwwoo",
+    "oowwwwswwswwwwoo",
+    "oww....ww....wwo",
+    "ow..m...R..m..wo",
+    "ow..h..ff..a..wo",
+    "oww.V..ff..C.wwo",
+    "ooww...u....wwoo",
+    "oooowwwwwwwwoooo",
+    "oooooooooooooooo"
+  ]
+}

@@ -1,0 +1,14 @@
+name,cost,attack,defence,hp,movement,range,skills_list,recruitable
+warrior,2,2,2,10,1,1,"['dash', 'fortify']",true
+rider,3,2,1,10,2,1,"['dash', 'escape', 'fortify']",true
+archer,3,2,1,10,1,2,"['dash', 'fortify']",true
+defender,3,1,3,15,1,1,"['fortify']",true
+mindbender,5,0,1,10,1,1,"['heal', 'convert', 'stiff']",true
+swordsman,5,3,3,15,1,1,"['dash']",true
+catapult,8,4,0,10,1,3,"['stiff']",true
+knight,8,3.5,1,10,3,1,"['dash', 'persist', 'fortify']",true
+cloak,8,2,0.5,5,2,1,"['hide', 'infiltrate', 'dash', 'scout', 'creep', 'stiff', 'static']",true
+giant,0,5,4,40,1,1,"['static']",false
+dagger,0,2,2,10,1,1,"['dash', 'surprise', 'independent', 'static']",false
+polytaur,0,3,1,15,1,1,"['dash', 'fortify', 'independent', 'static']",false
+rammer,0,3,3,15,3,1,"['dash', 'stiff', 'carry']",false

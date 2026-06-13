@@ -10,6 +10,7 @@ import org.youtopia.passandplay.PassAndPlaySave
 import org.youtopia.server.zipline.initialiseServerBundles
 import org.youtopia.utils.getFileHandle
 
+@Suppress("TooManyFunctions")
 class Main : KtxGame<KtxScreen>() {
     override fun create() {
         KtxAsync.initiate()
@@ -21,29 +22,53 @@ class Main : KtxGame<KtxScreen>() {
     }
 
     internal fun startSandbox() {
-        replaceGameScreen { GameScreen(this, isPassAndPlay = false) }
+        openSetup(GameSetupMode.SANDBOX)
     }
 
-    /** "Pass and Play" on the main menu opens the setup screen, not the game directly. */
+    internal fun startBotGame() {
+        openSetup(GameSetupMode.BOT_1V1)
+    }
+
     internal fun startPassAndPlay() {
+        openSetup(GameSetupMode.PASS_AND_PLAY)
+    }
+
+    private fun openSetup(mode: GameSetupMode) {
         if (containsScreen<PassAndPlaySetupScreen>()) {
             getScreen<PassAndPlaySetupScreen>().dispose()
             removeScreen<PassAndPlaySetupScreen>()
         }
-        addScreen(PassAndPlaySetupScreen(this))
+        addScreen(PassAndPlaySetupScreen(this, mode))
         setScreen<PassAndPlaySetupScreen>()
     }
 
-    /** Actually start the pass-and-play game with the parameters chosen on the setup screen. */
-    internal fun beginPassAndPlay(sideSize: Int, p1Tribe: Tribe, p2Tribe: Tribe) {
+    internal fun beginConfiguredGame(
+        mode: GameSetupMode,
+        sideSize: Int,
+        mapChoice: MapChoice,
+        p1Tribe: Tribe,
+        p2Tribe: Tribe,
+    ) {
         replaceGameScreen {
-            GameScreen(
-                this,
-                isPassAndPlay = true,
-                mapSide = sideSize,
-                p1Tribe = p1Tribe,
-                p2Tribe = p2Tribe,
-            )
+            when (mode) {
+                GameSetupMode.SANDBOX -> GameScreen(this, mapSide = sideSize, mapChoice = mapChoice, p1Tribe = p1Tribe)
+                GameSetupMode.PASS_AND_PLAY -> GameScreen(
+                    this,
+                    isPassAndPlay = true,
+                    mapSide = sideSize,
+                    mapChoice = mapChoice,
+                    p1Tribe = p1Tribe,
+                    p2Tribe = p2Tribe,
+                )
+                GameSetupMode.BOT_1V1 -> GameScreen(
+                    this,
+                    isBotGame = true,
+                    mapSide = sideSize,
+                    mapChoice = mapChoice,
+                    p1Tribe = p1Tribe,
+                    p2Tribe = p2Tribe,
+                )
+            }
         }
         if (containsScreen<PassAndPlaySetupScreen>()) {
             getScreen<PassAndPlaySetupScreen>().dispose()
@@ -53,7 +78,8 @@ class Main : KtxGame<KtxScreen>() {
 
     /** Resume a saved pass-and-play game. */
     internal fun resumePassAndPlay(save: PassAndPlaySave) {
-        replaceGameScreen { GameScreen(this, isPassAndPlay = true, savedGame = save) }
+        val isBotSave = save.game.players.getOrNull(BOT_PLAYER_INDEX)?.name == BOT_PLAYER_NAME
+        replaceGameScreen { GameScreen(this, isPassAndPlay = !isBotSave, isBotGame = isBotSave, savedGame = save) }
     }
 
     internal fun openMainMenu() {
@@ -83,6 +109,7 @@ class Main : KtxGame<KtxScreen>() {
 
     internal fun closeTechTree() {
         if (!containsScreen<GameScreen>()) return
+        getScreen<GameScreen>().syncUiFromCoordinator()
         setScreen<GameScreen>()
         if (containsScreen<TechTreeScreen>()) {
             getScreen<TechTreeScreen>().dispose()
@@ -97,6 +124,11 @@ class Main : KtxGame<KtxScreen>() {
         }
         addScreen(factory())
         setScreen<GameScreen>()
+    }
+
+    private companion object {
+        const val BOT_PLAYER_INDEX: Int = 1
+        const val BOT_PLAYER_NAME: String = "Bot"
     }
 
     private fun initialiseServerBundles() {

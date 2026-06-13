@@ -33,7 +33,9 @@ import ktx.scene2d.table
 import org.youtopia.passandplay.PassAndPlayCoordinator
 import org.youtopia.passandplay.TechNode
 import org.youtopia.passandplay.TechTree
+import org.youtopia.passandplay.UnitTypes
 import org.youtopia.ui.ButtonImage
+import org.youtopia.ui.UnitIconActor
 import org.youtopia.ui.defaultSkin
 import org.youtopia.utils.tilesAtlas
 
@@ -59,6 +61,9 @@ internal class TechTreeScreen(
 
     private val nodeActors: MutableMap<String, Table> = mutableMapOf()
     private lateinit var starsLabel: Label
+    private var treeZoom: Float = DEFAULT_TREE_ZOOM
+    private var treePanX: Float = 0f
+    private var treePanY: Float = 0f
 
     private val backKeyHandler = object : InputAdapter() {
         override fun keyDown(keycode: Int): Boolean {
@@ -67,6 +72,32 @@ internal class TechTreeScreen(
                 return true
             }
             return false
+        }
+    }
+
+    private val treeInputHandler = object : InputAdapter() {
+        override fun scrolled(amountX: Float, amountY: Float): Boolean {
+            adjustZoom(-amountY * ZOOM_STEP)
+            return true
+        }
+
+        override fun keyDown(keycode: Int): Boolean {
+            when (keycode) {
+                Input.Keys.PLUS,
+                Input.Keys.EQUALS,
+                Input.Keys.NUMPAD_ADD,
+                -> adjustZoom(ZOOM_STEP)
+                Input.Keys.MINUS,
+                Input.Keys.NUMPAD_SUBTRACT,
+                -> adjustZoom(-ZOOM_STEP)
+                Input.Keys.LEFT -> treePanX += PAN_STEP
+                Input.Keys.RIGHT -> treePanX -= PAN_STEP
+                Input.Keys.UP -> treePanY -= PAN_STEP
+                Input.Keys.DOWN -> treePanY += PAN_STEP
+                else -> return false
+            }
+            applyTreeTransform()
+            return true
         }
     }
 
@@ -79,7 +110,7 @@ internal class TechTreeScreen(
 
     override fun show() {
         Scene2DSkin.defaultSkin = defaultSkin
-        Gdx.input.inputProcessor = InputMultiplexer(backKeyHandler, stage)
+        Gdx.input.inputProcessor = InputMultiplexer(backKeyHandler, treeInputHandler, stage)
         Gdx.input.setCatchKey(Input.Keys.BACK, true)
 
         if (nodeActors.isEmpty()) buildTree()
@@ -96,6 +127,7 @@ internal class TechTreeScreen(
 
         viewport.apply()
         stage.act(delta)
+        applyTreeTransform()
 
         // Draw arrows underneath the nodes.
         drawArrows()
@@ -105,6 +137,7 @@ internal class TechTreeScreen(
 
     override fun resize(width: Int, height: Int) {
         viewport.update(width, height, true)
+        applyTreeTransform()
     }
 
     override fun dispose() {
@@ -117,6 +150,7 @@ internal class TechTreeScreen(
     // UI construction
     // ============================================================
 
+    @Suppress("LongMethod")
     private fun buildTree() {
         val positions = layoutPositions()
 
@@ -129,6 +163,22 @@ internal class TechTreeScreen(
                 label("Tech Tree", style = "title") { setFontScale(2f) }
                 row()
                 starsLabel = label("Stars: ${coordinator.currentPlayer().stars}")
+            }
+
+            table {
+                setFillParent(true)
+                top()
+                right()
+                pad(20f)
+
+                horizontalGroup {
+                    imageButton("button_available") {
+                        onClick { adjustZoom(ZOOM_STEP) }
+                    }.add(Label("+", defaultSkin))
+                    imageButton("button_available") {
+                        onClick { adjustZoom(-ZOOM_STEP) }
+                    }.add(Label("-", defaultSkin))
+                }
             }
 
             // Bottom-left: Back button, Pass-Turn-style round button.
@@ -165,6 +215,7 @@ internal class TechTreeScreen(
         TechTree.all.forEach { node ->
             val pos = positions.getValue(node.id)
             val card = buildNodeCard(node)
+            card.setOrigin(NODE_DIAMETER / 2f, NODE_DIAMETER / 2f)
             card.x = pos.first - NODE_DIAMETER / 2f
             card.y = pos.second - NODE_DIAMETER / 2f
             stage.addActor(card)
@@ -189,8 +240,13 @@ internal class TechTreeScreen(
 
         val iconsGroup = Table()
         node.actions.forEach { action ->
+            val unit = UnitTypes.byName(action)
             val region = tilesAtlas.findRegion(atlasNameForAction(action))
-            if (region != null) {
+            if (unit != null) {
+                iconsGroup.add(UnitIconActor(unit.name, coordinator.currentPlayer().tribe, coordinator.currentPlayerColor()))
+                    .size(UNIT_ICON_SIZE.toFloat())
+                    .pad(1f)
+            } else if (region != null) {
                 val img = Image(region)
                 iconsGroup.add(img).size(ICON_SIZE.toFloat()).pad(2f)
             } else if (action.isNotEmpty()) {
@@ -210,8 +266,26 @@ internal class TechTreeScreen(
 
     /** Atlas region name used for an action icon, when one is available. */
     private fun atlasNameForAction(action: String): String = when (action) {
+        "burn_forest" -> "burn_forest"
+        "clear_forest" -> "clear_forest"
+        "fish" -> "fish"
+        "forge" -> "forge"
+        "forest_temple" -> "forest_temple"
         "fruit" -> "fruit_imperius"
         "farm" -> "farm"
+        "game" -> "game_imperius"
+        "grow_forest" -> "grow_forest"
+        "lumber_hut" -> "lumber_hut"
+        "market" -> "market"
+        "metal" -> "metal"
+        "mine" -> "mine"
+        "mountain_temple" -> "mountain_temple"
+        "port" -> "port"
+        "road" -> "build_road"
+        "sawmill" -> "sawmill"
+        "starfish" -> "starfish"
+        "temple" -> "temple"
+        "water_temple" -> "water_temple"
         "windmill" -> "windmill"
         "destroy" -> "destroy"
         "defender" -> "defender" // probably won't exist; falls back to text
@@ -219,24 +293,51 @@ internal class TechTreeScreen(
     }
 
     private fun layoutPositions(): Map<String, Pair<Float, Float>> {
-        val byLevel: Map<Int, List<String>> = TechTree.all
-            .groupBy { TechTree.level(it.id) }
-            .mapValues { e -> e.value.map(TechNode::id) }
-        val result = mutableMapOf<String, Pair<Float, Float>>()
+        val world = worldLayoutPositions()
         val screenWidth = Gdx.graphics.width.toFloat()
         val screenHeight = Gdx.graphics.height.toFloat()
-        val totalLevels = byLevel.keys.max()
-        val xStep = (screenWidth - 2 * MARGIN_X) / (totalLevels - 1).coerceAtLeast(1)
-        for ((level, ids) in byLevel) {
-            val x = MARGIN_X + (level - 1) * xStep
-            val yStep = Y_SPACING
-            val totalHeight = (ids.size - 1) * yStep
-            val startY = screenHeight / 2 + totalHeight / 2
-            ids.forEachIndexed { i, id ->
-                result[id] = Pair(x, startY - i * yStep)
+        return world.mapValues { (_, pos) ->
+            Pair(
+                screenWidth / 2f + (pos.first - WORLD_CENTER_X) * treeZoom + treePanX,
+                screenHeight / 2f + pos.second * treeZoom + treePanY,
+            )
+        }
+    }
+
+    private fun worldLayoutPositions(): Map<String, Pair<Float, Float>> {
+        val childrenByParent = TechTree.all
+            .filter { it.requires != null }
+            .groupBy { it.requires.orEmpty() }
+        val roots = TechTree.all.filter { it.requires == null }
+        val result = mutableMapOf<String, Pair<Float, Float>>()
+        roots.forEachIndexed { rootIndex, root ->
+            val rootY = (roots.lastIndex / 2f - rootIndex) * ROOT_Y_SPACING
+            result[root.id] = Pair(ROOT_X, rootY)
+            childrenByParent[root.id].orEmpty().forEachIndexed { branchIndex, child ->
+                val branchY = rootY + if (branchIndex == 0) BRANCH_Y_OFFSET else -BRANCH_Y_OFFSET
+                result[child.id] = Pair(CHILD_X, branchY)
+                childrenByParent[child.id].orEmpty().forEach { grandChild ->
+                    result[grandChild.id] = Pair(GRANDCHILD_X, branchY)
+                }
             }
         }
         return result
+    }
+
+    private fun adjustZoom(delta: Float) {
+        treeZoom = (treeZoom + delta).coerceIn(MIN_TREE_ZOOM, MAX_TREE_ZOOM)
+        applyTreeTransform()
+    }
+
+    private fun applyTreeTransform() {
+        if (nodeActors.isEmpty()) return
+        val positions = layoutPositions()
+        nodeActors.forEach { (id, card) ->
+            val pos = positions[id] ?: return@forEach
+            card.setScale(treeZoom)
+            card.x = pos.first - NODE_DIAMETER / 2f
+            card.y = pos.second - NODE_DIAMETER / 2f
+        }
     }
 
     private fun refresh() {
@@ -276,6 +377,7 @@ internal class TechTreeScreen(
 
     private fun drawArrows() {
         val positions = layoutPositions()
+        val radius = NODE_DIAMETER * treeZoom / 2f
         shapeRenderer.projectionMatrix = stage.camera.combined
         shapeRenderer.begin(ShapeRenderer.ShapeType.Filled)
         shapeRenderer.color = Color.LIGHT_GRAY
@@ -284,9 +386,9 @@ internal class TechTreeScreen(
             val from = positions[parentId] ?: continue
             val to = positions[node.id] ?: continue
             // Line from parent's right edge to child's left edge.
-            val x0 = from.first + NODE_DIAMETER / 2f
+            val x0 = from.first + radius
             val y0 = from.second
-            val x1 = to.first - NODE_DIAMETER / 2f
+            val x1 = to.first - radius
             val y1 = to.second
             shapeRenderer.rectLine(x0, y0, x1, y1, ARROW_THICKNESS)
             // Arrowhead — two short legs pointing back from the tip.
@@ -308,10 +410,20 @@ internal class TechTreeScreen(
     }
 
     private companion object {
-        const val NODE_DIAMETER: Int = 160
-        const val ICON_SIZE: Int = 40
-        const val MARGIN_X: Float = 200f
-        const val Y_SPACING: Float = 240f
+        const val NODE_DIAMETER: Int = 118
+        const val ICON_SIZE: Int = 28
+        const val UNIT_ICON_SIZE: Int = 42
+        const val ROOT_X: Float = 0f
+        const val CHILD_X: Float = 360f
+        const val GRANDCHILD_X: Float = 720f
+        const val WORLD_CENTER_X: Float = 360f
+        const val ROOT_Y_SPACING: Float = 300f
+        const val BRANCH_Y_OFFSET: Float = 92f
+        const val DEFAULT_TREE_ZOOM: Float = 1.35f
+        const val MIN_TREE_ZOOM: Float = 0.45f
+        const val MAX_TREE_ZOOM: Float = 1.35f
+        const val ZOOM_STEP: Float = 0.08f
+        const val PAN_STEP: Float = 80f
         const val ARROW_THICKNESS: Float = 4f
         const val ARROW_HEAD: Float = 18f
     }

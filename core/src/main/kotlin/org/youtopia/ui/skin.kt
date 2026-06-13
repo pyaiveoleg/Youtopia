@@ -81,6 +81,46 @@ val defaultSkin = skin {
             bottomHeight = 18f
         }
     }
+    textButton(name = "setup_step_button") {
+        font = loadFontWithRegion("fonts/josefin-sans-italic-24.fnt", "font", scale = UI_SCALE * 1.25f)
+        fontColor = Color.WHITE
+        up = coloredDrawable(Color(0.22f, 0.42f, 0.60f, 1f)).apply {
+            minWidth = 160f
+            minHeight = 132f
+            leftWidth = 32f
+            rightWidth = 32f
+            topHeight = 24f
+            bottomHeight = 24f
+        }
+        down = coloredDrawable(Color(0.12f, 0.28f, 0.44f, 1f)).apply {
+            minWidth = 160f
+            minHeight = 132f
+            leftWidth = 32f
+            rightWidth = 32f
+            topHeight = 24f
+            bottomHeight = 24f
+        }
+    }
+    textButton(name = "debug_toggle_button") {
+        font = loadFontWithRegion("fonts/josefin-sans-italic-24.fnt", "font", scale = UI_SCALE * 0.75f)
+        fontColor = Color.WHITE
+        up = coloredDrawable(Color(0.16f, 0.30f, 0.40f, 0.92f)).apply {
+            minWidth = 260f
+            minHeight = 92f
+            leftWidth = 24f
+            rightWidth = 24f
+            topHeight = 18f
+            bottomHeight = 18f
+        }
+        down = coloredDrawable(Color(0.09f, 0.20f, 0.30f, 0.95f)).apply {
+            minWidth = 260f
+            minHeight = 92f
+            leftWidth = 24f
+            rightWidth = 24f
+            topHeight = 18f
+            bottomHeight = 18f
+        }
+    }
     label {
         font = loadFont("fonts/josefin-sans-italic-16.fnt")
         fontColor = Color.WHITE

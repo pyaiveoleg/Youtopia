@@ -54,9 +54,15 @@ internal fun Game.applyMirroredEffect(effect: GameEffect, currentPlayerIdx: Int)
         val b = tile.building
         if (b is Building.Temple<*>) tile.copy(building = b.decrementCounter()) else tile
     }
-    // The rest don't affect coordinator-relevant state (water routes, territory, pass turn)
-    // or are handled outside (PassTurn, UpdateTerritory).
-    is GameEffect.UpdateTerritory,
+    is GameEffect.UpdateTerritory -> {
+        val patchedTiles = tiles.mapIndexed { pos, tile ->
+            if (pos in effect.territory) tile.copy(owner = currentPlayerIdx, city = effect.city) else tile
+        }
+        copy(tiles = patchedTiles).updateCity(currentPlayerIdx, effect.city) { city ->
+            city.copy(territory = effect.territory)
+        }
+    }
+    // The rest don't affect coordinator-relevant state (water routes, pass turn).
     is GameEffect.ChartWaterRoutes,
     is GameEffect.EraseWaterRoutes,
     is GameEffect.PassTurn -> this

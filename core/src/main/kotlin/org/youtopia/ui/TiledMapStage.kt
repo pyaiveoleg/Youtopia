@@ -116,4 +116,10 @@ internal class TiledMapStage(
             MutableStateFlow(city.targetPopulation),
         )
     }
+
+    fun setVisiblePositions(visiblePositions: Set<Position>) {
+        cityLabels.forEach { (pos, label) ->
+            label.cityTable.isVisible = pos in visiblePositions
+        }
+    }
 }

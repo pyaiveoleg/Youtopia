@@ -18,32 +18,42 @@ import ktx.scene2d.textButton
 import org.youtopia.data.Tribe
 import org.youtopia.ui.defaultSkin
 
+internal enum class GameSetupMode {
+    SANDBOX,
+    PASS_AND_PLAY,
+    BOT_1V1,
+}
+
 /**
- * Pre-game setup for Pass-and-Play: pick the side of the map and the tribe for each player.
- *
- * Map side defaults to 18 and is adjustable with `-` / `+` (range [MIN_SIDE, MAX_SIDE]); a
- * "Total cells: side²" line updates live. Tribes are picked with `<` / `>` cycle buttons over
- * [TRIBE_OPTIONS] (the list of tribes that have visual assets in the atlas, so the rendered
- * cities look right).
+ * Pre-game setup shared by every local mode: map side and the relevant human tribes.
  */
-internal class PassAndPlaySetupScreen(private val main: Main) : KtxScreen {
+internal class PassAndPlaySetupScreen(
+    private val main: Main,
+    private val mode: GameSetupMode,
+) : KtxScreen {
 
     private val batch by lazy { SpriteBatch() }
     private val viewport by lazy { ScreenViewport() }
     private val stage: Stage by lazy { Stage(viewport, batch) }
 
     private var sideSize: Int = DEFAULT_SIDE
+    private var mapChoiceIdx: Int = MapType.entries.indexOf(MapType.DEFAULT).coerceAtLeast(0)
+    private var mapChoices: List<MapChoice> = listOf(MapChoice.generated(MapType.DEFAULT))
     private var p1TribeIdx: Int = TRIBE_OPTIONS.indexOf(Tribe.IMPERIUS).coerceAtLeast(0)
     private var p2TribeIdx: Int = TRIBE_OPTIONS.indexOf(Tribe.XIN_XI).coerceAtLeast(0)
+    private val hasSecondPlayer: Boolean = mode != GameSetupMode.SANDBOX
 
     private lateinit var sideLabel: Label
     private lateinit var totalLabel: Label
+    private lateinit var mapTypeLabel: Label
     private lateinit var p1Label: Label
     private lateinit var p2Label: Label
 
     override fun show() {
         Scene2DSkin.defaultSkin = defaultSkin
         Gdx.input.inputProcessor = stage
+        mapChoices = CustomMapCatalog.choices().ifEmpty { listOf(MapChoice.generated(MapType.DEFAULT)) }
+        if (mapChoiceIdx !in mapChoices.indices) mapChoiceIdx = 0
         if (stage.actors.isEmpty) buildUi()
         refresh()
     }
@@ -71,44 +81,50 @@ internal class PassAndPlaySetupScreen(private val main: Main) : KtxScreen {
                 setFillParent(true)
                 center()
 
-                label("Pass and Play Setup", style = "title") { setFontScale(2f) }
+                label(mode.title(), style = "title") { setFontScale(2f) }
                 row().padTop(30f).padBottom(10f)
 
-                // Map side: [-] 18 [+]
                 horizontalGroup {
                     space(20f)
                     label("Map side:")
-                    textButton(" - ") {
-                        onClick { changeSide(-1) }
-                    }
+                    textButton("-", style = "setup_step_button") { onClick { changeSide(-1) } }
                     sideLabel = label(sideSize.toString())
-                    textButton(" + ") {
-                        onClick { changeSide(+1) }
-                    }
+                    textButton("+", style = "setup_step_button") { onClick { changeSide(+1) } }
                 }
                 row().padTop(10f)
 
                 totalLabel = label("Total cells: ${sideSize * sideSize}")
-                row().padTop(30f)
+                row().padTop(20f)
 
-                // Player 1 tribe: < IMPERIUS >
                 horizontalGroup {
                     space(20f)
-                    label("Player 1 tribe:")
-                    textButton(" < ") { onClick { cycleTribe(player = 1, step = -1) } }
+                    label("Map type:")
+                    textButton("<", style = "setup_step_button") { onClick { cycleMapType(-1) } }
+                    mapTypeLabel = label(mapChoices[mapChoiceIdx].displayName)
+                    textButton(">", style = "setup_step_button") { onClick { cycleMapType(+1) } }
+                }
+                row().padTop(30f)
+
+                horizontalGroup {
+                    space(20f)
+                    label(if (hasSecondPlayer) "Player 1 tribe:" else "Player tribe:")
+                    textButton("<", style = "setup_step_button") { onClick { cycleTribe(player = 1, step = -1) } }
                     p1Label = label(TRIBE_OPTIONS[p1TribeIdx].displayName())
-                    textButton(" > ") { onClick { cycleTribe(player = 1, step = +1) } }
+                    textButton(">", style = "setup_step_button") { onClick { cycleTribe(player = 1, step = +1) } }
                 }
                 row().padTop(10f)
 
-                // Player 2 tribe: < XIN_XI >
-                horizontalGroup {
-                    space(20f)
-                    label("Player 2 tribe:")
-                    textButton(" < ") { onClick { cycleTribe(player = 2, step = -1) } }
-                    p2Label = label(TRIBE_OPTIONS[p2TribeIdx].displayName())
-                    textButton(" > ") { onClick { cycleTribe(player = 2, step = +1) } }
+                if (hasSecondPlayer) {
+                    horizontalGroup {
+                        space(20f)
+                        label(if (mode == GameSetupMode.BOT_1V1) "Bot tribe:" else "Player 2 tribe:")
+                        textButton("<", style = "setup_step_button") { onClick { cycleTribe(player = 2, step = -1) } }
+                        p2Label = label(TRIBE_OPTIONS[p2TribeIdx].displayName())
+                        textButton(">", style = "setup_step_button") { onClick { cycleTribe(player = 2, step = +1) } }
+                    }
+                    row().padTop(10f)
                 }
+
                 row().padTop(30f)
 
                 horizontalGroup {
@@ -116,8 +132,10 @@ internal class PassAndPlaySetupScreen(private val main: Main) : KtxScreen {
                     textButton("Cancel", style = "menu_button") { onClick { main.openMainMenu() } }
                     textButton("Start", style = "menu_button") {
                         onClick {
-                            main.beginPassAndPlay(
+                            main.beginConfiguredGame(
+                                mode = mode,
                                 sideSize = sideSize,
+                                mapChoice = mapChoices[mapChoiceIdx],
                                 p1Tribe = TRIBE_OPTIONS[p1TribeIdx],
                                 p2Tribe = TRIBE_OPTIONS[p2TribeIdx],
                             )
@@ -142,23 +160,41 @@ internal class PassAndPlaySetupScreen(private val main: Main) : KtxScreen {
         refresh()
     }
 
+    private fun cycleMapType(step: Int) {
+        mapChoiceIdx = (mapChoiceIdx + step + mapChoices.size) % mapChoices.size
+        refresh()
+    }
+
     private fun refresh() {
-        sideLabel.setText(sideSize.toString())
-        totalLabel.setText("Total cells: ${sideSize * sideSize}")
+        val customMap = mapChoices.getOrNull(mapChoiceIdx)?.customMap
+        if (customMap != null) {
+            sideLabel.setText("${customMap.width}x${customMap.height}")
+            totalLabel.setText("Total cells: ${customMap.width * customMap.height}")
+        } else {
+            sideLabel.setText(sideSize.toString())
+            totalLabel.setText("Total cells: ${sideSize * sideSize}")
+        }
+        mapTypeLabel.setText(mapChoices[mapChoiceIdx].displayName)
         p1Label.setText(TRIBE_OPTIONS[p1TribeIdx].displayName())
-        p2Label.setText(TRIBE_OPTIONS[p2TribeIdx].displayName())
+        if (::p2Label.isInitialized) p2Label.setText(TRIBE_OPTIONS[p2TribeIdx].displayName())
     }
 
     private fun Tribe.displayName(): String =
-        name.lowercase().replaceFirstChar { it.uppercaseChar() }
+        name.lowercase()
+            .replace('_', ' ')
+            .replaceFirstChar { it.uppercaseChar() }
+
+    private fun GameSetupMode.title(): String = when (this) {
+        GameSetupMode.SANDBOX -> "Sandbox Setup"
+        GameSetupMode.PASS_AND_PLAY -> "Pass and Play Setup"
+        GameSetupMode.BOT_1V1 -> "Bot 1:1 Setup"
+    }
 
     private companion object {
         const val DEFAULT_SIDE = 18
         const val MIN_SIDE = 6
         const val MAX_SIDE = 50
 
-        // Tribes that have full visual assets in visuals.atlas (capital + house textures).
-        // Everything else would fall back to broken rendering.
-        val TRIBE_OPTIONS: List<Tribe> = listOf(Tribe.IMPERIUS, Tribe.XIN_XI)
+        val TRIBE_OPTIONS: List<Tribe> = Tribe.entries.toList()
     }
 }

@@ -3,15 +3,11 @@ package org.youtopia.passandplay
 import com.badlogic.gdx.Gdx
 
 /**
- * Stats for a recruitable unit, mirroring the columns of [units.csv]:
- *  `name, cost, , attack, defence, hp, movement, range, skills_list`
+ * Stats for a unit type, mirroring the columns of `assets/units.csv`.
  *
- * The empty header column after `cost` is a quirk of the source file — data rows have one fewer
- * field than the header, so the parser reads by position from the data row and ignores the
- * header's spurious empty cell.
- *
- * `attack` and `defense` are floats because the Polytopia v116 set has units like Knight
- * (attack=3.5) and Cloak (defense=0.5).
+ * `attack` and `defense` are floats because units like Knight and Cloak have fractional stats.
+ * Super/special units can be present for combat/info while still being hidden from city recruit
+ * buttons through [recruitable].
  */
 data class UnitType(
     val name: String,
@@ -22,6 +18,7 @@ data class UnitType(
     val movement: Int,
     val range: Int,
     val skills: List<String>,
+    val recruitable: Boolean,
 )
 
 object UnitTypes {
@@ -29,6 +26,8 @@ object UnitTypes {
     private val cached: List<UnitType> by lazy { loadFromAssets() }
 
     fun all(): List<UnitType> = cached
+
+    fun recruitable(): List<UnitType> = cached.filter(UnitType::recruitable)
 
     fun byName(name: String): UnitType? = cached.firstOrNull { it.name.equals(name, ignoreCase = true) }
 
@@ -38,7 +37,7 @@ object UnitTypes {
         return file.readString().lineSequence()
             .map(String::trim)
             .filter { it.isNotEmpty() }
-            .drop(1) // header
+            .drop(1)
             .mapNotNull(::parseRow)
             .toList()
     }
@@ -46,7 +45,7 @@ object UnitTypes {
     @Suppress("ReturnCount", "MagicNumber", "ComplexCondition")
     private fun parseRow(line: String): UnitType? {
         val cols = splitCsv(line)
-        if (cols.size < 8) return null
+        if (cols.size < 9) return null
         val cost = cols[1].trim().toIntOrNull()
         val attack = cols[2].trim().toFloatOrNull()
         val defense = cols[3].trim().toFloatOrNull()
@@ -65,10 +64,11 @@ object UnitTypes {
             movement = movement,
             range = range,
             skills = parseSkillsCell(cols[7]),
+            recruitable = cols[8].trim().equals("true", ignoreCase = true),
         )
     }
 
-    /** CSV split that respects double-quoted fields (commas inside `"..."` are not separators). */
+    /** CSV split that respects double-quoted fields. */
     private fun splitCsv(line: String): List<String> {
         val out = mutableListOf<String>()
         val buf = StringBuilder()
@@ -87,7 +87,7 @@ object UnitTypes {
         return out
     }
 
-    /** Turn the `skills_list` cell (e.g. `['dash', 'fortify']` or `[]`) into a List<String>. */
+    /** Turn the `skills_list` cell into a list of skill ids. */
     private fun parseSkillsCell(raw: String): List<String> {
         val inner = raw.trim().trim('[', ']').trim()
         if (inner.isEmpty()) return emptyList()

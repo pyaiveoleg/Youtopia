@@ -33,14 +33,18 @@ import org.youtopia.map.IsometricMapRenderer
 import org.youtopia.map.SelectableTiledMap
 import org.youtopia.data.Game
 import org.youtopia.data.GameEffect
+import org.youtopia.data.GeneralAction
+import org.youtopia.data.Building
 import org.youtopia.data.Position
 import org.youtopia.data.Tribe
 import org.youtopia.map.TileSelectionHook
 import org.youtopia.passandplay.PassAndPlayCoordinator
 import org.youtopia.passandplay.PassAndPlaySave
 import org.youtopia.passandplay.SaveManager
+import org.youtopia.passandplay.TechTree
 import org.youtopia.passandplay.splitGameForPassAndPlay
 import org.youtopia.server.zipline.generateGame
+import org.youtopia.server.zipline.performGeneralAction
 import org.youtopia.server.zipline.syncGame
 import org.youtopia.ui.CityLabel
 import org.youtopia.ui.TiledMapStage
@@ -50,10 +54,13 @@ import org.youtopia.ui.defaultSkin
 import org.youtopia.utils.Ref
 import kotlin.math.abs
 
+@Suppress("TooManyFunctions")
 internal class GameScreen(
     private val main: Main,
     private val isPassAndPlay: Boolean = false,
+    private val isBotGame: Boolean = false,
     private val mapSide: Int = DEFAULT_MAP_SIDE,
+    private val mapChoice: MapChoice = MapChoice.generated(MapType.DEFAULT),
     private val p1Tribe: Tribe = Tribe.IMPERIUS,
     private val p2Tribe: Tribe = Tribe.IMPERIUS,
     private val savedGame: PassAndPlaySave? = null,
@@ -65,12 +72,21 @@ internal class GameScreen(
             syncGame(savedGame.game)
             savedGame.game
         } else {
-            val initial = generateGame(mapSide to mapSide)
-            if (isPassAndPlay) {
-                val split = splitGameForPassAndPlay(initial, p1Tribe, p2Tribe)
-                if (split !== initial) syncGame(split)
-                split
-            } else initial
+            val initial = mapChoice.customMap?.toGame(p1Tribe)
+                ?: generateGame(mapSide to mapSide).withMapType(mapChoice.mapType ?: MapType.DEFAULT)
+            val configured = if (isPassAndPlay || isBotGame) {
+                splitGameForPassAndPlay(
+                    initial,
+                    p1Tribe,
+                    p2Tribe,
+                    p2StartingStarBonus = if (isBotGame) BOT_STARTING_STAR_BONUS else 0,
+                    p2Name = if (isBotGame) BOT_PLAYER_NAME else "Player2",
+                )
+            } else {
+                initial.withSinglePlayerTribe(p1Tribe)
+            }
+            if (configured != initial || mapChoice.customMap != null) syncGame(configured)
+            configured
         }
     }
 
@@ -81,14 +97,15 @@ internal class GameScreen(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
-    private val passAndPlayCoordinator: PassAndPlayCoordinator? = if (isPassAndPlay) {
+    private val passAndPlayCoordinator: PassAndPlayCoordinator? = if (isPassAndPlay || isBotGame) {
         PassAndPlayCoordinator(
             initialGame = game,
             gameEffectQueue = gameEffectQueue,
             playerColors = playerColors,
+            viewerPlayerIdx = if (isBotGame) HUMAN_PLAYER_INDEX else null,
             saveId = savedGame?.id ?: SaveManager.newId(),
             initialTechs = savedGame?.playerTechs?.map { it.toSet() }
-                ?: List(game.players.size) { emptySet() },
+                ?: game.players.map { TechTree.startingTechsFor(it.tribe) },
             createdAt = savedGame?.createdAt ?: System.currentTimeMillis(),
         )
     } else null
@@ -141,7 +158,7 @@ internal class GameScreen(
         UiStage(
             uiViewport, batch, gameEffectQueue, shouldHandleInput, tileMap, bottomButtons,
             onMenuClick = { main.openMainMenu() },
-            showTechButton = isPassAndPlay,
+            showTechButton = isPassAndPlay || isBotGame,
             onTechClick = {
                 passAndPlayCoordinator?.let {
                     // Stars are tracked in GameScreen's per-player array (driven by server
@@ -151,6 +168,9 @@ internal class GameScreen(
                     main.openTechTree(it)
                 }
             },
+            showFogToggle = passAndPlayCoordinator != null,
+            initialFogEnabled = passAndPlayCoordinator?.isFogEnabled() ?: true,
+            onFogToggle = { passAndPlayCoordinator?.toggleFog() ?: true },
         )
     }
 
@@ -171,6 +191,7 @@ internal class GameScreen(
     private val shouldHandleInput = Ref(true)
 
     private var initialized = false
+    private var botTurnPending = false
 
     override fun show() {
         KtxAsync.initiate()
@@ -185,6 +206,7 @@ internal class GameScreen(
         passAndPlayCoordinator?.let { coord ->
             coord.onGameOver = { msg -> uiStage.showGameOverOverlay(msg) { main.openMainMenu() } }
             coord.onShowInfo = { troop, _ -> uiStage.showUnitInfoOverlay(troop) {} }
+            coord.onBotAction = { pos -> focusCameraOnPosition(pos) }
         }
         focusCameraOnCurrentCapital()
         camera.zoom = 3f
@@ -234,6 +256,20 @@ internal class GameScreen(
         uiViewport.update(width, height, true)
     }
 
+    internal fun syncUiFromCoordinator() {
+        val coordinator = passAndPlayCoordinator ?: return
+        val player = coordinator.currentPlayer()
+        currentPlayerIdx = coordinator.currentPlayerIdx
+        playerStars[currentPlayerIdx] = player.stars.coerceAtLeast(0)
+        playerIncome[currentPlayerIdx] = player.income
+        playerScore[currentPlayerIdx] = player.score
+        stars.value = playerStars[currentPlayerIdx]
+        income.value = playerIncome[currentPlayerIdx]
+        score.value = playerScore[currentPlayerIdx]
+        uiStage.starsLabel.setText("${stars.value} (+${income.value})")
+        uiStage.scoreLabel.setText(score.value)
+    }
+
     private fun listenForGameEffects() = KtxAsync.launch {
         gameEffectQueue.collect { gameEffect ->
             shouldHandleInput.value = false
@@ -248,6 +284,9 @@ internal class GameScreen(
                 passAndPlayCoordinator?.syncCurrentPlayerStars(stars.value)
             }
             shouldHandleInput.value = true
+            if (shouldRunBotTurnAfter(gameEffect)) {
+                runBotTurn()
+            }
         }
     }
 
@@ -267,7 +306,31 @@ internal class GameScreen(
 
         passAndPlayCoordinator?.onPassTurn()
 
-        focusCameraOnCurrentCapital()
+        if (!isBotGame || currentPlayerIdx != BOT_PLAYER_INDEX) {
+            focusCameraOnCurrentCapital()
+        }
+        if (isBotGame && currentPlayerIdx == BOT_PLAYER_INDEX) {
+            botTurnPending = true
+        }
+    }
+
+    private fun shouldRunBotTurnAfter(gameEffect: GameEffect): Boolean =
+        isBotGame &&
+            botTurnPending &&
+            currentPlayerIdx == BOT_PLAYER_INDEX &&
+            gameEffect is GameEffect.UpdateStars
+
+    private fun runBotTurn() {
+        val coordinator = passAndPlayCoordinator ?: return
+        botTurnPending = false
+        shouldHandleInput.value = false
+        coordinator.playBotTurn()
+        if (coordinator.gameOverMessage == null) {
+            performGeneralAction(GeneralAction.PassTurn).forEach { gameEffect ->
+                gameEffectQueue.tryEmit(gameEffect)
+            }
+        }
+        shouldHandleInput.value = true
     }
 
     private fun focusCameraOnCurrentCapital() {
@@ -276,11 +339,21 @@ internal class GameScreen(
             ?: player.cities.keys.firstOrNull()
             ?: return
         camera.position.set(
-            (target % game.size.first + target / game.size.first) * HALF_TILE_WIDTH + 375,
-            (-target % game.size.first + target / game.size.first) * HALF_TILE_HEIGHT + 500,
+            cameraXFor(target),
+            cameraYFor(target),
             0f,
         )
     }
+
+    private fun focusCameraOnPosition(pos: Position) {
+        camera.position.set(cameraXFor(pos), cameraYFor(pos), 0f)
+    }
+
+    private fun cameraXFor(pos: Position): Float =
+        (pos % game.size.first + pos / game.size.first) * HALF_TILE_WIDTH + 375
+
+    private fun cameraYFor(pos: Position): Float =
+        (-pos % game.size.first + pos / game.size.first) * HALF_TILE_HEIGHT + 500
 
     private fun drawGradientBorders() {
         Gdx.gl.glEnable(GL20.GL_BLEND);
@@ -312,6 +385,10 @@ internal class GameScreen(
 
     private companion object {
         const val DEFAULT_MAP_SIDE: Int = 50
+        const val HUMAN_PLAYER_INDEX: Int = 0
+        const val BOT_PLAYER_INDEX: Int = 1
+        const val BOT_STARTING_STAR_BONUS: Int = 10
+        const val BOT_PLAYER_NAME: String = "Bot"
     }
 }
 
@@ -321,3 +398,18 @@ private fun Int.toGdxColor(): Color = Color(
     (this and 0xFF) / 255f,
     1f,
 )
+
+private fun Game.withSinglePlayerTribe(tribe: Tribe): Game {
+    val player = players.singleOrNull() ?: return this
+    if (player.tribe == tribe) return this
+    return copy(
+        tiles = tiles.map { tile ->
+            val city = tile.building as? Building.City
+            tile.copy(
+                tribe = tribe,
+                building = if (city != null) city.copy(tribe = tribe) else tile.building,
+            )
+        },
+        players = listOf(player.copy(tribe = tribe)),
+    )
+}

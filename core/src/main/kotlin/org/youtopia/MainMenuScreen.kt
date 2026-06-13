@@ -51,6 +51,11 @@ internal class MainMenuScreen(private val main: Main) : KtxScreen {
                 textButton("Pass and Play", style = "menu_button") {
                     onClick { main.startPassAndPlay() }
                 }
+                row().padTop(16f)
+
+                textButton("Bot 1:1", style = "menu_button") {
+                    onClick { main.startBotGame() }
+                }
                 row().padTop(40f)
 
                 label("Continue", style = "title")

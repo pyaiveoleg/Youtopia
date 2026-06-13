@@ -1,0 +1,25 @@
+{
+  "name": "Duel Valley",
+  "width": 18,
+  "height": 18,
+  "rows": [
+    "....fff....mmm....",
+    "...fVff....mmxm...",
+    "..af..f..R.mm..h..",
+    ".C.......c......V.",
+    "..a....ffffff.....",
+    "....mmf..R..fmm...",
+    "...mmm....c..mmm..",
+    "....m..wwww..m....",
+    "......wwssww......",
+    "......wwssww......",
+    "....m..wwww..m....",
+    "..mmm..c....mmm...",
+    "...mmf..R..fmm....",
+    ".....ffffff....h..",
+    ".V......c.......C.",
+    "..h..mm.R..f..fa..",
+    "...mxmm....ffVf...",
+    "....mmm....fff...."
+  ]
+}

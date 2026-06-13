@@ -32,6 +32,8 @@ class GameCell(
     val buildingPartObjects: MutableList<TiledMapTileMapObject> = mutableListOf()
     var bottomLeftBorderObject: TiledMapTileMapObject? = null
     var bottomRightBorderObject: TiledMapTileMapObject? = null
+    var fogObject: TiledMapTileMapObject? = null
+    var isFogged: Boolean = false
 
     // These attributes are used to correctly instantiate graphics for roads and water routes
     var roadConnected: Boolean = false
@@ -117,6 +119,14 @@ class GameCell(
         }
     }
 
+    fun addFog(
+        pos: Position,
+    ) {
+        fogObject = createMapObject(pos, FOG_TILE_ATLAS_NAME).apply {
+            properties.put("color", FOG_COLOR)
+        }
+    }
+
     @Suppress("LongMethod")
     fun addCity(
         pos: Position,
@@ -169,18 +179,31 @@ class GameCell(
             districts.last().add(House.CAPITAL)
         }
 
+        fun atlasNameOrFallback(
+            atlasName: String,
+            fallback: String,
+            atlasIndex: Int? = null,
+        ): String {
+            val region = atlasIndex?.let { tilesAtlas.findRegion(atlasName, it) } ?: tilesAtlas.findRegion(atlasName)
+            return if (region != null) atlasName else fallback
+        }
+
         for (districtNumber in 0..<districtsCount) {
             val x = districtNumber % housingLength
             val y = districtNumber / housingLength
             districts[districtNumber].forEachIndexed { floor, house ->
+                val atlasIndex = if (house == House.REGULAR) availableHouses.random() else null
                 val atlasName = when (house) {
-                    House.REGULAR -> "house_${city.tribe.name.lowercase()}"
+                    House.REGULAR -> atlasNameOrFallback(
+                        "house_${city.tribe.name.lowercase()}",
+                        "house_imperius",
+                        atlasIndex = atlasIndex,
+                    )
                     House.WORKSHOP -> "workshop"
                     House.PARK -> "park"
-                    House.CAPITAL -> "capital_${city.tribe.name.lowercase()}"
+                    House.CAPITAL -> atlasNameOrFallback("capital_${city.tribe.name.lowercase()}", "capital_imperius")
                     House.EMBASSY -> TODO()
                 }
-                val atlasIndex = if (house == House.REGULAR) availableHouses.random() else null
                 buildingPartObjects.add(createMapObject(
                     pos,
                     atlasName,
@@ -229,6 +252,11 @@ class GameCell(
         PARK,
         CAPITAL,
         EMBASSY,
+    }
+
+    private companion object {
+        const val FOG_TILE_ATLAS_NAME: String = "field_imperius"
+        val FOG_COLOR: Color = Color(0.19f, 0.23f, 0.27f, 0.98f)
     }
 
     fun addLighthouse(

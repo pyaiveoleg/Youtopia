@@ -16,6 +16,9 @@ fun updateTerritory(
     score: MutableStateFlow<Int>,
 ) {
     val cityCell = tileMap.getTilesLayerCell(action.city)
+    val gainedTiles = action.territory.count { pos ->
+        tileMap.getTilesLayerCell(pos).city != action.city
+    }
 
     for (pos in SelectableTiledMap.round(action.city, 3, gameSize)) {
         val gameCell = tileMap.getTilesLayerCell(pos)
@@ -30,7 +33,7 @@ fun updateTerritory(
         }
     }
 
-    score.update { it + (action.territory.size - 9) * 20 }
+    score.update { it + gainedTiles * 20 }
     uiStage.scoreLabel.setText(score.value)
 
     for (pos in SelectableTiledMap.round(action.city, 3, gameSize)) {
